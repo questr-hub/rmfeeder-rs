@@ -258,12 +258,38 @@ a::after {
   font-size: 1.1em;
 }
 
-.back-home {
-  display: block;
-  margin-top: 1em;
-  font-size: 1.1em;
+/* Per-article navigation footer.
+   Single row; Prev anchors hard-left, Next hard-right, Contents/Top sit center.
+   Tap sizes are in mm so they are the same physical size on the 300 DPI Colorsoft
+   and the 226 DPI rm2. Color is an additive accent only -- meaning is carried by
+   glyph, label, position and underline, so the footer is fully usable in monochrome. */
+.article-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6mm;
+  margin-top: 1.5em;
+  padding-top: 0.6em;
+  border-top: 1px solid #999;
+  font-size: 1.05em;
+}
+
+.nav-link {
+  display: inline-block;
+  min-height: 10mm;
+  padding: 3mm 4mm;
+  font-weight: 500;
   text-decoration-line: underline;
   text-decoration-style: dotted;
   text-decoration-color: #666;
   text-underline-offset: 0.12em;
 }
+
+/* Directional anchoring: Prev to the left edge, Next to the right edge. */
+.nav-prev { margin-right: auto; }
+.nav-next { margin-left: auto; }
+
+/* Optional Colorsoft accent -- additive only; a deep blue that still reads dark on
+   monochrome rm2. Never encode meaning (e.g. disabled) in hue alone. */
+.nav-prev,
+.nav-next { color: #1f4e79; }
