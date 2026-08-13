@@ -29,20 +29,24 @@ All workflows render through the same PDF engine and styling system (cover pages
 ### ✔ Feed Workflow (OPML + State)
 - `rmfeeder --feeds` extracts recent article URLs from feeds in an OPML file
 - Local SQLite state avoids re-processing already-seen entries
-- Supports state reset (`--clear-state`)
+- Supports full or selective state reset (`--clear-state`, `--clear-feeds-state`, `--clear-yt-state`)
+- Articles grouped into thematic sections via `fabric-ai` categorization (skip with `--no-categories`)
 
 ### ✔ YouTube Watch Later Workflow
 - `rmfeeder --yt-watchlist` reads Watch Later via `yt-dlp`
 - Summarizes videos with `fabric-ai` patterns (default `youtube_summary`)
 - Builds a single reading bundle PDF from summaries
+- Videos grouped into thematic sections via `fabric-ai` categorization (skip with `--no-categories`)
 - Local SQLite state dedupes already-processed videos
 
 ### ✔ Shared Reading-Bundle UX
 - Auto cover page with date
 - Hyperlinked table of contents
 - Per-item sections with “Back to TOC” links
+- Thematic section grouping via `fabric-ai` (feeds, YouTube, markdown-dir, and multi-URL bundles)
 - Consistent typography and layout via `styles.css`
 - Selectable output targets (`letter` default; e-ink, paper, and iPad presets)
+- Human-friendly date-first filenames that sort chronologically on device (`YYYY-MM-DD (Ddd) Label HHMM.pdf`)
 
 ### ✔ WeasyPrint Rendering Pipeline
 - HTML + CSS to high-quality PDF
@@ -149,6 +153,7 @@ yt_pattern = "youtube_summary"
 yt_delay = 0
 yt_cookies_browser = "chrome"
 yt_mark_watched_on_success = true
+categorize = true
 ```
 
 Use a different config path:
@@ -294,10 +299,13 @@ Source-specific options:
 - `--yt-pattern <name>` sets YouTube summary pattern (default `youtube_summary`)
 - `--cookies-from-browser <name>` selects browser/profile for YouTube auth
 - `--no-mark-watched` disables YouTube mark-watched side effects
+- `--no-categories` skips `fabric-ai` thematic grouping; produces a flat bundle
 
 State behavior:
 
-- `--clear-state` resets `~/.local/share/rmfeeder/rmfeeder_state.sqlite`
+- `--clear-state` resets the full state DB (`~/.local/share/rmfeeder/rmfeeder_state.sqlite`)
+- `--clear-feeds-state` clears only feed article entries (leaves YouTube state intact)
+- `--clear-yt-state` clears only YouTube entries (leaves feed state intact)
 - seen-item skips log as `already seen, skipping item: ...`
 - feed items retain OPML section grouping in the TOC
 - YouTube items are grouped under `YouTube Watchlist`
@@ -308,10 +316,10 @@ State behavior:
 cargo run --bin rmfeeder -- "https://en.wikipedia.org/wiki/Rust_(programming_language)"
 ```
 
-Produces a timestamped PDF filename like:
+Produces a human-friendly date-first filename like:
 
 ```
-single-2025-01-11-08-45-30.pdf
+2026-06-15 (Mon) Article 0905.pdf
 ```
 
 To set a custom filename:
@@ -328,10 +336,10 @@ cargo run --bin rmfeeder -- --summarize "https://en.wikipedia.org/wiki/Rust_(pro
 
 Note: `--summarize` requires `fabric-ai` to be installed and available on your `PATH`.
 
-Single-article summary defaults to:
+Single-article summary defaults to a filename with `Summary` in the label:
 
-```text
-single-summary-YYYY-MM-DD-HH-MM-SS.pdf
+```
+2026-06-15 (Mon) Article Summary 0905.pdf
 ```
 
 Use a different fabric pattern:
@@ -354,13 +362,7 @@ Optional delay between fetches (in seconds):
 cargo run --bin rmfeeder -- --delay 2 "https://example.com/article1" "https://example.com/article2"
 ```
 
-Default filename behavior for bundles:
-
-- no summarize: `bundle-YYYY-MM-DD-HH-MM-SS.pdf`
-- with summarize: `bundle-summary-YYYY-MM-DD-HH-MM-SS.pdf`
-- `--file` input is always treated as bundle mode for naming.
-
-`--output` always overrides default naming.
+`--output` always overrides default naming. See the Default Output Filenames section above for the full naming scheme.
 
 Produces a multi-page PDF with:
 
@@ -381,6 +383,10 @@ rmfeeder/
     main.rs
     fetcher.rs
     extractor.rs
+    feeds.rs           (OPML parsing + feed fetching)
+    youtube.rs         (yt-dlp integration + summary rendering)
+    categorize.rs      (fabric-ai thematic grouping)
+    state.rs           (SQLite seen-item deduplication)
     markdown.rs
     multipdf.rs
     pdf.rs
