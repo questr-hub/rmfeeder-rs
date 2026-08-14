@@ -486,12 +486,63 @@ pub fn summarize_html(
     pattern: &str,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let summary_html = summarize_content_html(content_html, pattern)?;
-    let safe_url = escape_html(source_url);
-    let source_html = format!(
-        "<p class=\"article-source\">Source: <a href=\"{url}\">{url}</a></p>",
-        url = safe_url
-    );
-    Ok(format!("{}\n{}", source_html, summary_html))
+    Ok(article_provenance_html(None, source_url, &summary_html))
+}
+
+/// Trim a label and treat a blank one as absent.
+///
+/// Origin labels reach us from OPML attributes, feed documents, and `yt-dlp`
+/// metadata, any of which can be present but empty. Single-sourced so every
+/// layer agrees on what "no label" means.
+pub fn non_empty_trimmed(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
+}
+
+/// Render an article's provenance header: an optional origin line, then the
+/// source URL, then the body.
+///
+/// `origin` is a `(kind, label)` pair -- `("Feed", "Krebs on Security")` or
+/// `("Channel", "Sandeep Swadia")` -- so feed articles and YouTube summaries
+/// share one definition of this markup instead of hand-synchronised copies. The
+/// origin line is dropped entirely rather than rendered blank when the label is
+/// absent, so an article never carries a dangling header.
+///
+/// This emits the `Source:` line itself, which is why callers that summarise
+/// must go through `summarize_content_html` -- routing through `summarize_html`
+/// would stack a second source line on top of this one.
+pub fn article_provenance_html(
+    origin: Option<(&str, &str)>,
+    url: &str,
+    body_html: &str,
+) -> String {
+    let safe_url = escape_html(url);
+    let origin_html = origin
+        .and_then(|(kind, label)| non_empty_trimmed(Some(label)).map(|label| (kind, label)))
+        .map(|(kind, label)| {
+            format!(
+                "<p class=\"article-source\">{}: {}</p>\n",
+                escape_html(kind),
+                escape_html(label)
+            )
+        })
+        .unwrap_or_default();
+    format!(
+        "{origin}<p class=\"article-source\">Source: <a href=\"{url}\">{url}</a></p>\n{body}",
+        origin = origin_html,
+        url = safe_url,
+        body = body_html
+    )
+}
+
+/// Append an origin label to an article title, e.g. `Some Article (Krebs on
+/// Security)`. The suffixed title reaches both the table of contents and the
+/// article heading. Shared by the feed and YouTube paths so the two cannot drift
+/// into different display conventions.
+pub fn title_with_origin(title: &str, label: Option<&str>) -> String {
+    match non_empty_trimmed(label) {
+        Some(label) => format!("{} ({})", title, label),
+        None => title.to_string(),
+    }
 }
 
 pub fn summarize_content_html(
@@ -529,7 +580,74 @@ fn run_fabric(pattern: &str, input: &str) -> Result<String, Box<dyn std::error::
 
 #[cfg(test)]
 mod tests {
-    use super::{PageSize, list_targets_csv};
+    use super::{PageSize, article_provenance_html, list_targets_csv, title_with_origin};
+
+    #[test]
+    fn provenance_header_renders_origin_line_above_source_line() {
+        let html = article_provenance_html(
+            Some(("Feed", "Krebs on Security")),
+            "https://example.com/post",
+            "<p>Body</p>",
+        );
+        let feed_at = html
+            .find("Feed: Krebs on Security")
+            .expect("feed line present");
+        let source_at = html.find("Source:").expect("source line present");
+        assert!(feed_at < source_at, "origin line must precede source line");
+        assert!(html.ends_with("<p>Body</p>"));
+        assert_eq!(html.matches("Source:").count(), 1);
+    }
+
+    #[test]
+    fn provenance_header_omits_origin_line_when_label_is_absent_or_blank() {
+        for label in [None, Some(""), Some("   ")] {
+            let html = article_provenance_html(
+                label.map(|value| ("Feed", value)),
+                "https://example.com/post",
+                "<p>Body</p>",
+            );
+            assert!(!html.contains("Feed:"), "unexpected feed line for {label:?}");
+            assert!(html.starts_with("<p class=\"article-source\">Source:"));
+        }
+    }
+
+    #[test]
+    fn provenance_header_escapes_the_label_and_the_url() {
+        let html = article_provenance_html(
+            Some(("Feed", "Tom & Jerry <Weekly>")),
+            "https://example.com/?a=1&b=2",
+            "<p>Body</p>",
+        );
+        assert!(html.contains("Feed: Tom &amp; Jerry &lt;Weekly&gt;"));
+        assert!(!html.contains("<Weekly>"));
+        assert!(html.contains("https://example.com/?a=1&amp;b=2"));
+    }
+
+    #[test]
+    fn feed_and_channel_headers_differ_only_in_the_origin_word() {
+        // The two provenance headers in a mixed bundle must stay visually
+        // identical; pinning them here is what makes that structural rather than
+        // a matter of remembering to edit both.
+        let url = "https://example.com/post";
+        let feed = article_provenance_html(Some(("Feed", "Some Name")), url, "<p>B</p>");
+        let channel = article_provenance_html(Some(("Channel", "Some Name")), url, "<p>B</p>");
+        assert_eq!(feed.replace("Feed: ", "Channel: "), channel);
+    }
+
+    #[test]
+    fn title_with_origin_appends_label_and_drops_blank_ones() {
+        assert_eq!(
+            title_with_origin("An Article", Some("Krebs on Security")),
+            "An Article (Krebs on Security)"
+        );
+        assert_eq!(
+            title_with_origin("An Article", Some("  Padded  ")),
+            "An Article (Padded)"
+        );
+        for label in [None, Some(""), Some("   ")] {
+            assert_eq!(title_with_origin("An Article", label), "An Article");
+        }
+    }
 
     #[test]
     fn parses_existing_page_size_values_and_aliases() {

@@ -3,9 +3,13 @@ use std::process::{Command, Stdio};
 use pulldown_cmark::{Options, Parser, html};
 use serde::Deserialize;
 
-use crate::escape_html;
+use crate::article_provenance_html;
 
 const WATCH_LATER_URL: &str = "https://www.youtube.com/playlist?list=WL";
+
+/// What a YouTube item's origin line is called, the counterpart to `Feed` for
+/// RSS articles.
+pub const CHANNEL_LABEL: &str = "Channel";
 
 #[derive(Debug, Clone)]
 pub struct YtVideo {
@@ -78,18 +82,10 @@ pub fn summary_text_to_html(
     url: &str,
     channel_name: Option<&str>,
 ) -> String {
-    let summary_html = markdown_to_html(summary_text);
-    let safe_url = escape_html(url);
-    let channel_html = channel_name
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(|v| format!("<p class=\"article-source\">Channel: {}</p>\n", escape_html(v)))
-        .unwrap_or_default();
-    format!(
-        "{channel}<p class=\"article-source\">Source: <a href=\"{url}\">{url}</a></p>\n{body}",
-        channel = channel_html,
-        url = safe_url,
-        body = summary_html
+    article_provenance_html(
+        channel_name.map(|name| (CHANNEL_LABEL, name)),
+        url,
+        &markdown_to_html(summary_text),
     )
 }
 
@@ -99,23 +95,10 @@ pub fn summarize_watch_video(
     channel_name: Option<&str>,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let summary_markdown = run_fabric_youtube(url, pattern)?;
-    let summary_html = markdown_to_html(&summary_markdown);
-    let safe_url = escape_html(url);
-    let channel_html = channel_name
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(|value| {
-            format!(
-                "<p class=\"article-source\">Channel: {}</p>\n",
-                escape_html(value)
-            )
-        })
-        .unwrap_or_default();
-    Ok(format!(
-        "{channel}<p class=\"article-source\">Source: <a href=\"{url}\">{url}</a></p>\n{body}",
-        channel = channel_html,
-        url = safe_url,
-        body = summary_html
+    Ok(article_provenance_html(
+        channel_name.map(|name| (CHANNEL_LABEL, name)),
+        url,
+        &markdown_to_html(&summary_markdown),
     ))
 }
 

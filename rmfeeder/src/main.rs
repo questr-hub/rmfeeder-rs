@@ -12,10 +12,15 @@ use reqwest::blocking::Client;
 use rmfeeder::categorize::{CategorizeInput, categorize};
 use rmfeeder::multipdf;
 use rmfeeder::{
-    PageSize, default_config_path, default_feeds_opml_path, expand_tilde_path, extractor, feeds,
-    fetcher, list_targets_csv, load_config_from_path, markdown, process_url_to_pdf_with_options,
-    state, summarize_content_html, summarize_html, youtube,
+    PageSize, article_provenance_html, default_config_path, default_feeds_opml_path,
+    expand_tilde_path, extractor, feeds, fetcher, list_targets_csv, load_config_from_path,
+    markdown, non_empty_trimmed, process_url_to_pdf_with_options, state, summarize_content_html,
+    title_with_origin, youtube,
 };
+
+/// What a feed article's origin line is called, the counterpart to
+/// `youtube::CHANNEL_LABEL`.
+const FEED_LABEL: &str = "Feed";
 
 const HELP_USAGE: &str = "\
 rmfeeder [OPTIONS] <url1> [url2 ...]
@@ -234,17 +239,50 @@ struct CliArgs {
 
 struct UrlCandidate {
     url: String,
-    source: &'static str,
+    source: SourceKind,
     use_seen_state: bool,
     toc_section: Option<String>,
+    /// Name of the originating feed, for feed candidates only. `None` for URLs
+    /// supplied directly by argument or file -- those have no feed to name.
+    feed_label: Option<String>,
 }
 
 struct PendingArticle {
+    /// Title as rendered, origin label included.
     title: String,
     source_hint: String,
+    /// Title as offered to the categoriser. Held separately from `title` because
+    /// an origin label is provenance, not subject matter: feeding publisher names
+    /// into a thematic grouper biases it toward publisher-shaped sections, which
+    /// is the opposite of what categorisation is for.
+    title_for_cat: String,
     summary_for_cat: String,
     content_html: String,
     fallback_section: Option<String>,
+}
+
+/// What to call the feed an article came from.
+///
+/// The OPML outline title wins because it is what the user curated in their
+/// reader, so the bundle matches what they expect to see; the feed document's own
+/// title covers outlines that omit a label; the feed URL's domain is the last
+/// resort.
+///
+/// That last tier deliberately reads the *feed* URL, not the article's. An
+/// aggregator feed (Hacker News, Google News) links out to many different sites,
+/// so falling back to each article's own domain would print `Feed: nytimes.com`
+/// and `Feed: bbc.co.uk` for items of one feed -- naming the destination while
+/// claiming to name the feed. Using the feed URL keeps the label honest, and
+/// makes it constant for every article of a given feed.
+fn resolve_feed_label(
+    opml_title: Option<&str>,
+    feed_doc_title: Option<&str>,
+    feed_url: &str,
+) -> Option<String> {
+    non_empty_trimmed(opml_title)
+        .or_else(|| non_empty_trimmed(feed_doc_title))
+        .map(ToString::to_string)
+        .or_else(|| domain_from_url(feed_url))
 }
 
 fn domain_from_url(url: &str) -> Option<String> {
@@ -268,6 +306,22 @@ enum SourceKind {
     MarkdownFile,
     MarkdownDir,
     Stdin,
+}
+
+impl SourceKind {
+    /// Short name used in progress logs and as the last-resort `source_hint`
+    /// when a URL yields no domain.
+    fn as_str(self) -> &'static str {
+        match self {
+            SourceKind::UrlArgs => "arg",
+            SourceKind::UrlFile => "file",
+            SourceKind::Feeds => "feeds",
+            SourceKind::YtWatchlist => "yt-watchlist",
+            SourceKind::MarkdownFile => "markdown",
+            SourceKind::MarkdownDir => "markdown-dir",
+            SourceKind::Stdin => "stdin",
+        }
+    }
 }
 
 fn main() {
@@ -503,9 +557,10 @@ fn main() {
         .iter()
         .map(|url| UrlCandidate {
             url: url.clone(),
-            source: "arg",
+            source: SourceKind::UrlArgs,
             use_seen_state: false,
             toc_section: None,
+            feed_label: None,
         })
         .collect();
 
@@ -526,9 +581,10 @@ fn main() {
             }
             url_candidates.push(UrlCandidate {
                 url: trimmed.to_string(),
-                source: "file",
+                source: SourceKind::UrlFile,
                 use_seen_state: false,
                 toc_section: None,
+                feed_label: None,
             });
         }
     }
@@ -644,13 +700,19 @@ fn main() {
 
             for feed_source in feed_sources {
                 match feeds::fetch_feed_links(&client, &feed_source.feed_url, feeds_limit) {
-                    Ok(links) => {
-                        for link in links {
+                    Ok(fetched) => {
+                        let feed_label = resolve_feed_label(
+                            feed_source.title.as_deref(),
+                            fetched.title.as_deref(),
+                            &feed_source.feed_url,
+                        );
+                        for link in fetched.links {
                             url_candidates.push(UrlCandidate {
                                 url: link,
-                                source: "feeds",
+                                source: SourceKind::Feeds,
                                 use_seen_state: true,
                                 toc_section: feed_source.section.clone(),
+                                feed_label: feed_label.clone(),
                             });
                         }
                     }
@@ -677,7 +739,7 @@ fn main() {
                     skipped += 1;
                     eprintln!(
                         "already seen, skipping item: {} [source={}]",
-                        candidate.url, candidate.source
+                        candidate.url, candidate.source.as_str()
                     );
                     continue;
                 }
@@ -724,9 +786,8 @@ fn main() {
             }
         };
 
-        let title = article.title;
-        let content_html = if summarize {
-            match summarize_html(article.content.as_ref(), &normalized, &pattern) {
+        let body_html = if summarize {
+            match summarize_content_html(article.content.as_ref(), &pattern) {
                 Ok(value) => value,
                 Err(e) => {
                     failed += 1;
@@ -738,10 +799,29 @@ fn main() {
             article.content.to_string()
         };
 
+        // Feed items always carry the provenance header, summarised or not, the way
+        // --yt-watchlist does for its videos. Argument and file URLs keep their
+        // existing behaviour: a source line only when summarising, and never a feed
+        // line, since `feed_label` is `None` for everything but feeds.
+        let content_html = if candidate.source == SourceKind::Feeds || summarize {
+            article_provenance_html(
+                candidate.feed_label.as_deref().map(|label| (FEED_LABEL, label)),
+                &normalized,
+                &body_html,
+            )
+        } else {
+            body_html
+        };
+
+        // Passed raw: `build_bundle_html` escapes titles at both the TOC and the
+        // heading, and escaping here too would double-encode entities.
+        let title = title_with_origin(&article.title, candidate.feed_label.as_deref());
+
         let source_hint = domain_from_url(&candidate.url)
-            .unwrap_or_else(|| candidate.source.to_string());
+            .unwrap_or_else(|| candidate.source.as_str().to_string());
         pending.push(PendingArticle {
-            summary_for_cat: title.clone(),
+            title_for_cat: article.title.clone(),
+            summary_for_cat: article.title,
             source_hint,
             title,
             content_html,
@@ -816,19 +896,11 @@ fn main() {
                 video.channel_name.as_deref(),
             );
 
-            let article_title = if let Some(channel_name) = video
-                .channel_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-            {
-                format!("{} ({})", video.title, channel_name)
-            } else {
-                video.title.clone()
-            };
+            let article_title = title_with_origin(&video.title, video.channel_name.as_deref());
 
             pending.push(PendingArticle {
                 source_hint: video.channel_name.clone().unwrap_or_else(|| "YouTube".to_string()),
+                title_for_cat: article_title.clone(),
                 summary_for_cat: summary_text,
                 title: article_title,
                 content_html: body_html,
@@ -951,7 +1023,7 @@ fn build_articles(pending: Vec<PendingArticle>, no_categories: bool) -> Vec<mult
         .enumerate()
         .map(|(i, p)| CategorizeInput {
             index: i,
-            title: p.title.clone(),
+            title: p.title_for_cat.clone(),
             channel: Some(p.source_hint.clone()),
             summary: p.summary_for_cat.clone(),
         })
@@ -1074,6 +1146,7 @@ fn run_markdown_dir_mode(
                 std::process::exit(1);
             });
         pending.push(PendingArticle {
+            title_for_cat: article.title.clone(),
             summary_for_cat: article.title.clone(),
             source_hint: "markdown".to_string(),
             title: article.title,
@@ -1250,4 +1323,69 @@ fn print_usage_and_exit(code: i32) -> ! {
         let _ = writeln!(&mut err);
     }
     std::process::exit(code);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_feed_label;
+
+    const FEED: &str = "https://krebsonsecurity.com/feed/";
+
+    #[test]
+    fn prefers_opml_title_over_feed_document_title() {
+        assert_eq!(
+            resolve_feed_label(Some("Krebs on Security"), Some("KrebsOnSecurity"), FEED).as_deref(),
+            Some("Krebs on Security")
+        );
+    }
+
+    #[test]
+    fn falls_back_to_feed_document_title_then_feed_domain() {
+        assert_eq!(
+            resolve_feed_label(None, Some("KrebsOnSecurity"), FEED).as_deref(),
+            Some("KrebsOnSecurity")
+        );
+        assert_eq!(
+            resolve_feed_label(None, None, FEED).as_deref(),
+            Some("krebsonsecurity.com")
+        );
+    }
+
+    #[test]
+    fn blank_titles_fall_through_rather_than_skipping_a_tier() {
+        // Defence in depth: feeds.rs already drops blank labels, but the tiering
+        // must not depend on that -- a blank OPML title should hand off to the
+        // feed document title, not skip straight to the domain.
+        assert_eq!(
+            resolve_feed_label(Some("   "), Some("KrebsOnSecurity"), FEED).as_deref(),
+            Some("KrebsOnSecurity")
+        );
+        assert_eq!(
+            resolve_feed_label(Some(""), Some("  "), FEED).as_deref(),
+            Some("krebsonsecurity.com")
+        );
+    }
+
+    #[test]
+    fn resolves_to_none_when_no_label_and_no_parseable_host() {
+        assert_eq!(resolve_feed_label(None, None, "not a url"), None);
+    }
+
+    #[test]
+    fn trims_surrounding_whitespace_from_the_chosen_label() {
+        assert_eq!(
+            resolve_feed_label(Some("  The Intercept  "), None, FEED).as_deref(),
+            Some("The Intercept")
+        );
+    }
+
+    #[test]
+    fn domain_fallback_names_the_feed_not_the_article_destination() {
+        // An aggregator whose items link out to many sites must still label every
+        // article with the aggregator, never with each destination domain.
+        assert_eq!(
+            resolve_feed_label(None, None, "https://news.ycombinator.com/rss").as_deref(),
+            Some("news.ycombinator.com")
+        );
+    }
 }

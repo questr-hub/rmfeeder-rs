@@ -28,6 +28,7 @@ All workflows render through the same PDF engine and styling system (cover pages
 
 ### ✔ Feed Workflow (OPML + State)
 - `rmfeeder --feeds` extracts recent article URLs from feeds in an OPML file
+- Each article is labelled with the feed it came from, in the TOC and on the page
 - Local SQLite state avoids re-processing already-seen entries
 - Supports full or selective state reset (`--clear-state`, `--clear-feeds-state`, `--clear-yt-state`)
 - Articles grouped into thematic sections via `fabric-ai` categorization (skip with `--no-categories`)
@@ -311,6 +312,35 @@ State behavior:
 - seen-item skips log as `already seen, skipping item: ...`
 - feed items retain OPML section grouping in the TOC
 - YouTube items are grouped under `YouTube Watchlist`
+
+Feed attribution:
+
+Feed articles are labelled with their originating feed, mirroring how `--yt-watchlist` labels videos with their channel. The feed name is appended to the article title, so it appears in both the table of contents and the article heading, and a `Feed:` line is rendered above the source URL:
+
+```
+Contents
+  NEWS
+  - Tesla recalls 12,000 cars (Seattle Times)
+  - The case against LLM agents (Krebs on Security)
+
+--- article page ---
+Tesla recalls 12,000 cars (Seattle Times)
+
+Feed: Seattle Times
+Source: https://www.seattletimes.com/business/...
+```
+
+The feed name is resolved in this order:
+
+1. the `title` (or `text`) attribute on the feed's OPML outline -- the name as curated in your reader
+2. the title the feed document advertises for itself (reduced to plain text if the feed declares an HTML title)
+3. the feed URL's domain
+
+That last tier reads the *feed* URL rather than the article's, so an aggregator feed that links out to many sites still labels all of its articles with the aggregator instead of naming each destination.
+
+The OPML section (the enclosing folder) is a separate axis and still drives TOC grouping. Feed articles now show the `Source:` line whether or not `--summarize` is used; previously it appeared only when summarizing. Direct URL and `--file` inputs are unaffected -- they have no feed to name.
+
+The feed name is display only: thematic categorization still sees the unlabelled title, so publisher names cannot pull the LLM toward publisher-shaped sections.
 
 ### **Single Article**
 
