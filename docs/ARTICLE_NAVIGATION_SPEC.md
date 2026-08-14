@@ -15,10 +15,11 @@ This supersedes and removes the existing single "Back to TOC" link.
 
 ## Core User Journey
 
-While reading an article in a bundle PDF on the Scribe Colorsoft, the reader reaches the
-end of the article and sees a single row of tappable links. One tap takes them to the
-contents page, to the next or previous article, or back to the top of what they are
-reading -- without pinch-zooming the TOC or paging by hand.
+While reading an article in a bundle PDF on the Scribe Colorsoft, the reader sees a
+single row of tappable links at the bottom of **whatever page they are on**. One tap
+takes them to the contents page, to the next or previous article, or back to the top of
+what they are reading -- without pinch-zooming the TOC, paging by hand, or first paging
+to the end of the article they are in.
 
 ## Context and Constraints
 
@@ -163,8 +164,8 @@ e-ink refresh and erodes trust. **Absence is honest**, and the row re-balances c
 
 ### Placement: end-of-article vs per-page
 
-**Decision for v1: end-of-article footer only.** A per-page running footer is tempting
-(WeasyPrint supports `position: running()` + `@page` margin boxes) but is rejected for v1:
+**v1 decision (superseded): end-of-article footer only.** A per-page running footer was
+rejected for v1 on two technical objections and one UX one:
 
 - WeasyPrint cannot map distinct running elements to distinct named pages without
   `@page :nth(...)`, which it does not support -- so a per-article *changing* running
@@ -174,7 +175,41 @@ e-ink refresh and erodes trust. **Absence is honest**, and the row re-balances c
 - A footer on every page clutters a slow-refresh e-ink display; e-ink reading is mostly
   linear and mid-article jumps are rare.
 
-See "Open Risk: per-page footer spike" below.
+**v2 decision: per-page running footer.** Both technical objections were tested against
+WeasyPrint 69.0 and neither holds. The UX objection was overruled by the reader: paging
+to the end of a long article just to reach a navigation link is the exact cost the
+footer exists to remove.
+
+What the spike found:
+
+- **Named pages are not needed.** A single running element name is enough. Each article
+  declares its own `.article-nav` with `position: running(articlenav)`; the running
+  *value* is replaced each time a new one is encountered in flow, so every page shows
+  the nav of whichever article it belongs to. No `@page :nth()` required.
+- **Links in margin boxes are real links.** Anchors inside the `@bottom-center` box emit
+  genuine `/Subtype /Link` GoTo annotations with correct `/Dest` values, one set per
+  page. Verified by reading annotations back out of rendered PDFs.
+
+The load-bearing detail: the nav element must be emitted at the **start** of its article
+section, not the end. A running element's value is set where it appears in flow, so a
+nav declared after the body would leave the page an article *starts* on still carrying
+the previous article's links -- silently sending the reader to the wrong article.
+
+### Fitting the footer into the page margin
+
+The footer lives in the page's bottom margin, so the margin must be sized to hold it or
+the margin box clips the overflow:
+
+- Normal targets: the row renders ~37pt tall, so `margin-bottom: 0.85in`. The base
+  0.5in (36pt) margin would clip it.
+- Narrow targets: `a6` has only ~190pt of text column and `a5` ~312pt -- not enough for
+  four links on one line. Below a ~330pt column the footer is compacted (smaller type,
+  tighter padding and gaps) and the margin grows to `1.15in` so a two-row wrap fits.
+  Tap targets stay at least 8mm tall.
+
+This CSS is injected from `multipdf.rs` only when article nav is enabled, because
+`styles.css` is shared with the single-article renderer (`pdf.rs`), which has no footer
+and must not lose text area to a margin it does not need.
 
 ## Additional Navigation Ideas (PM expansion, prioritized)
 
@@ -319,15 +354,37 @@ Add a **3-article fixture** (so the middle article has both neighbors) and asser
 - [ ] Links are finger-sized (~10mm) with >=6mm separation; no mis-taps on device
 - [ ] Glyphs render solid black (embedded font), no color
 - [ ] Updated and new `multipdf.rs` tests pass
+- [ ] Footer appears at the bottom of **every** page of an article, not just the last
+- [ ] Each page's footer targets its own article, across article boundaries
+- [ ] Cover and TOC pages carry no footer
+- [ ] Footer is not clipped on the narrowest target (`a6`)
 
-## Open Risk: per-page footer spike
+## Resolved: per-page footer spike
 
-Before any future per-page navigation work, build one PDF with a running footer
-(`position: running()` + `@page { @bottom-center { content: element(...) } }`), open it in
-the device's reader (Kindle Scribe Colorsoft), and confirm the link inside the margin
-box is actually tappable.
-If clickability fails there, per-page navigation is not viable in WeasyPrint and the idea
-should be dropped rather than worked around.
+The spike ran against WeasyPrint 69.0 and passed, so the per-page footer shipped.
+
+What was verified in the generated PDFs (by reading link annotations back out, not by
+eyeballing the rendering):
+
+- Anchors inside the `@bottom-center` margin box become real `/Subtype /Link` GoTo
+  annotations with correct `/Dest` values.
+- The footer repeats on every page of its article, including continuation pages that
+  contain no markup of their own.
+- Each page carries the nav of its *own* article -- the article-boundary handoff picks
+  up the new article's nav on the page that article begins on.
+- Cover and TOC pages carry no footer, because no running element has been encountered
+  in flow yet at that point in the document.
+- Prev is omitted on the first article and Next on the last, so no link is ever dead.
+
+One residual quirk, pre-existing and harmless: WeasyPrint emits a second, zero-width
+link annotation alongside each real one. It has no tappable area. It appears on TOC
+links too, so it is not specific to the footer.
+
+**Still to confirm on device:** that the Kindle Scribe Colorsoft reader honors a GoTo
+annotation painted in the page margin. The annotations are structurally identical to the
+TOC links that already work there, so this is expected to pass, but it is a reader
+behavior and cannot be proven from the PDF alone. Render the sample with
+`scripts/render-nav-sample.sh` and tap-test.
 
 ## Assumptions to Verify
 

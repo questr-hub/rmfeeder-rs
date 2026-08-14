@@ -258,26 +258,35 @@ a::after {
   font-size: 1.1em;
 }
 
-/* Per-article navigation footer.
+/* Per-article navigation footer -- repeated on EVERY page of the article.
+   The nav element is pulled out of normal flow by `position: running(articlenav)`
+   and painted into the `@bottom-center` page margin box, so the reader can jump to
+   the next/previous article or the TOC from whatever page they are on, without
+   paging to the end of the article first. The margin box itself is declared in
+   NAV_PAGE_CSS (multipdf.rs) so it only affects bundles, never single-article PDFs.
+
    Single row; Prev anchors hard-left, Next hard-right, Contents/Top sit center.
    Tap sizes are in mm so they are the same physical size on the 300 DPI Colorsoft
    and the 226 DPI rm2. Color is an additive accent only -- meaning is carried by
    glyph, label, position and underline, so the footer is fully usable in monochrome. */
 .article-nav {
+  position: running(articlenav);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6mm;
-  margin-top: 1.5em;
-  padding-top: 0.6em;
+  padding-top: 0.5em;
   border-top: 1px solid #999;
   font-size: 1.05em;
 }
 
+/* Vertical padding is trimmed relative to the old in-flow footer because the row now
+   has to fit inside the page's bottom margin. Tap width is untouched and min-height
+   stays finger-sized at 9mm (~35px on Colorsoft, ~27px on rm2). */
 .nav-link {
   display: inline-block;
-  min-height: 10mm;
-  padding: 3mm 4mm;
+  min-height: 9mm;
+  padding: 2mm 4mm;
   font-weight: 500;
   text-decoration-line: underline;
   text-decoration-style: dotted;

@@ -9,6 +9,60 @@ use reqwest::StatusCode;
 
 const BASE_CSS: &str = include_str!("../styles.css");
 
+/// Horizontal page margins from `styles.css`, in points (1.0in left + 0.5in right).
+const PAGE_SIDE_MARGINS_PT: f64 = 108.0;
+
+/// Measured single-row width of the widest four-link footer, in points. Below this the
+/// row wraps to two lines and the margin box has to be taller to hold it. Derived from
+/// rendered link rects (Prev 65pt + Contents 85pt + Top 60pt + Next 66pt, plus three
+/// 6mm gaps), rounded down slightly -- rm2 sits just above it and does render one row.
+const NAV_SINGLE_ROW_MIN_PT: f64 = 330.0;
+
+/// Width of the page's text column for a target, in points.
+fn content_width_pt(page_size: PageSize) -> f64 {
+    let page_width_pt = (page_size.width_px() as f64 / page_size.dpi() as f64) * 72.0;
+    page_width_pt - PAGE_SIDE_MARGINS_PT
+}
+
+/// Activates the running per-page navigation footer for a given target.
+///
+/// Injected into the bundle stylesheet ONLY when article nav is enabled, because
+/// `styles.css` is shared with the single-article renderer (`pdf.rs`) and the enlarged
+/// bottom margin below would silently shrink the text area of single-article PDFs that
+/// have no footer to show.
+///
+/// `width: 100%` matters: a page margin box is shrink-to-fit by default, which would
+/// collapse the row to its content width and defeat the flex auto-margins that pin Prev
+/// to the left edge and Next to the right.
+///
+/// The bottom margin has to be sized to the footer or the margin box clips it. On normal
+/// targets the row is ~37pt tall and 0.85in clears it. On narrow targets (a6 has only
+/// ~190pt of text column -- not enough for four links on one line) the row wraps to two,
+/// so the footer is compacted and the margin grown to 1.15in. Without this a6 silently
+/// dropped links off the bottom of the page.
+///
+/// `@page` rules merge, so this overrides only margin-bottom -- the size override from
+/// `PageSize::page_override_css` is unaffected.
+fn nav_page_css(page_size: PageSize) -> String {
+    let narrow = content_width_pt(page_size) < NAV_SINGLE_ROW_MIN_PT;
+    // Two-row footer on narrow pages: tighter type and padding keep the wrap at two
+    // lines, and the taller margin box holds both. Tap targets stay >= 8mm tall.
+    let (margin_bottom, compact) = if narrow {
+        (
+            "1.15in",
+            "\n.article-nav { gap: 2mm; font-size: 0.9em; }\n.nav-link { min-height: 8mm; padding: 1.5mm 2mm; }",
+        )
+    } else {
+        ("0.85in", "")
+    };
+    format!(
+        "@page {{
+  margin-bottom: {margin_bottom};
+  @bottom-center {{ content: element(articlenav); width: 100%; }}
+}}{compact}"
+    )
+}
+
 #[derive(Debug, Clone)]
 pub struct BundleArticle {
     pub section: Option<String>,
@@ -178,6 +232,14 @@ fn nav_anchor(class: &str, href: &str, label: &str) -> String {
 
 /// Build the per-article navigation footer: Prev / Contents / Top / Next.
 ///
+/// The returned element is emitted at the START of its article section and taken out of
+/// flow by `position: running(articlenav)` (see styles.css), which is what makes it
+/// repeat on every page of the article rather than appearing once at the end. Declaring
+/// it at the start is load-bearing: a running element's value is set when it is
+/// encountered in flow and carries forward to later pages, so the page where article N
+/// begins must already have seen article N's nav -- otherwise that page would show
+/// article N-1's links and send the reader to the wrong place.
+///
 /// Links are emitted only when their target exists (no Prev on the first article, no
 /// Next on the last), so a dead tap -- which costs a full e-ink refresh -- can never
 /// happen. Glyphs are solid triangles (U+25C0/25B6/25B2) plus a list mark (U+2261);
@@ -286,11 +348,13 @@ fn build_bundle_html(
             String::new()
         };
 
+        // Nav goes FIRST inside the section, not last: it is a running element, so its
+        // position in flow decides which page starts showing it (see build_article_nav).
         article_blocks.push_str(&format!(
             "<section id=\"{id}\" class=\"article-block\">
+                {nav_html}
                 <h1>{title}</h1>
                 {body}
-                {nav_html}
             </section>\n",
             id = id,
             title = safe_title,
@@ -305,6 +369,12 @@ fn build_bundle_html(
     } else {
         ""
     };
+    // Only bundles that actually render a footer pay for the enlarged bottom margin.
+    let nav_page_css = if include_article_nav {
+        nav_page_css(page_size)
+    } else {
+        String::new()
+    };
     format!(
         "<!DOCTYPE html>
 <html>
@@ -314,6 +384,7 @@ fn build_bundle_html(
 <style>
 {base_css}
 {page_override_css}
+{nav_page_css}
 </style>
 </head>
 <body>
@@ -325,6 +396,8 @@ fn build_bundle_html(
 </html>",
         base_css = BASE_CSS,
         page_override_css = page_size.page_override_css(),
+        // Must follow BASE_CSS: it overrides the base @page margin-bottom.
+        nav_page_css = nav_page_css,
         cover = cover_html,
         toc_anchor = toc_anchor,
         toc = toc_html,
@@ -334,7 +407,7 @@ fn build_bundle_html(
 
 #[cfg(test)]
 mod tests {
-    use super::{BundleArticle, build_bundle_html};
+    use super::{BundleArticle, NAV_SINGLE_ROW_MIN_PT, build_bundle_html, content_width_pt};
     use crate::PageSize;
 
     fn art(title: &str) -> BundleArticle {
@@ -462,5 +535,173 @@ mod tests {
         assert!(html.contains("Contents"));
         assert!(html.contains("Top"));
         assert!(html.contains("Next"));
+    }
+
+    // ---- Per-page footer: the nav must repeat on every page of its article, not just
+    // the last one. That behaviour is produced by a running element painted into a page
+    // margin box, so these tests pin the three things that make it work: the running
+    // declaration, the margin box that consumes it, and the nav's position in flow.
+
+    #[test]
+    fn nav_is_declared_as_a_running_element() {
+        let html = three_article_html();
+        // Without this the nav renders in flow and appears once, at the article's end.
+        assert!(html.contains("position: running(articlenav)"));
+    }
+
+    #[test]
+    fn margin_box_pulls_the_running_nav_onto_every_page() {
+        let html = three_article_html();
+        assert!(html.contains("@bottom-center { content: element(articlenav); width: 100%; }"));
+    }
+
+    #[test]
+    fn nav_page_css_enlarges_bottom_margin_to_fit_the_footer() {
+        let html = three_article_html();
+        // The rendered row is ~37pt tall; the base 0.5in (36pt) margin would clip it.
+        assert!(html.contains("margin-bottom: 0.85in"));
+    }
+
+    #[test]
+    fn enlarged_margin_is_declared_after_the_base_margin_so_it_wins() {
+        let html = three_article_html();
+        let base = html
+            .find("margin-bottom: 0.5in")
+            .expect("base stylesheet should still set a 0.5in bottom margin");
+        let override_pos = html
+            .find("margin-bottom: 0.85in")
+            .expect("nav page CSS should override the bottom margin");
+        // Equal specificity: source order decides, so the override must come last.
+        assert!(
+            override_pos > base,
+            "nav @page block must follow the base stylesheet"
+        );
+    }
+
+    #[test]
+    fn nav_precedes_the_body_in_every_article_section() {
+        let html = three_article_html();
+        let sections: Vec<&str> = html.split("<section id=\"article-").skip(1).collect();
+        assert_eq!(sections.len(), 3);
+        for (i, section) in sections.iter().enumerate() {
+            let nav = section
+                .find("class=\"article-nav\"")
+                .unwrap_or_else(|| panic!("article {} has no nav", i + 1));
+            let body = section
+                .find("<h1>")
+                .unwrap_or_else(|| panic!("article {} has no heading", i + 1));
+            // A running element's value is set where it appears in flow. Declared after
+            // the body, the page an article STARTS on would still carry the previous
+            // article's nav -- sending the reader to the wrong article.
+            assert!(
+                nav < body,
+                "article {} declares its nav after the body",
+                i + 1
+            );
+        }
+    }
+
+    #[test]
+    fn margin_box_css_absent_when_nav_disabled() {
+        let html = build_bundle_html(
+            &[art("A"), art("B")],
+            "Bundle",
+            "Subtitle",
+            PageSize::Letter,
+            true,  // include_toc
+            false, // include_article_nav
+        );
+        // styles.css is shared with the single-article renderer, so a bundle with no
+        // footer must not pay the enlarged bottom margin either.
+        assert!(!html.contains("element(articlenav)"));
+        assert!(!html.contains("margin-bottom: 0.85in"));
+    }
+
+    #[test]
+    fn page_size_override_survives_the_nav_page_block() {
+        let html = build_bundle_html(
+            &[art("A"), art("B")],
+            "Bundle",
+            "Subtitle",
+            PageSize::Rm2,
+            true,
+            true,
+        );
+        // @page rules merge; the nav block sets only margin-bottom, so the target's
+        // size override must still be present.
+        assert!(html.contains(&PageSize::Rm2.page_override_css()));
+        assert!(html.contains("element(articlenav)"));
+    }
+
+    // ---- Narrow targets. a6 has only ~190pt of text column, far too little for four
+    // links on one line, so the footer wraps -- and a margin box sized for one row
+    // silently clips the overflow, dropping links off the bottom of the page.
+
+    #[test]
+    fn narrow_target_gets_a_taller_margin_box() {
+        let html = build_bundle_html(
+            &[art("A"), art("B")],
+            "Bundle",
+            "Subtitle",
+            PageSize::A6,
+            true,
+            true,
+        );
+        assert!(html.contains("margin-bottom: 1.15in"));
+        assert!(!html.contains("margin-bottom: 0.85in"));
+    }
+
+    #[test]
+    fn narrow_target_compacts_the_footer() {
+        let html = build_bundle_html(
+            &[art("A"), art("B")],
+            "Bundle",
+            "Subtitle",
+            PageSize::A6,
+            true,
+            true,
+        );
+        assert!(html.contains("font-size: 0.9em"));
+        assert!(html.contains("min-height: 8mm"));
+    }
+
+    #[test]
+    fn wide_targets_keep_the_single_row_footer() {
+        for size in [PageSize::Letter, PageSize::ScribeColorsoft, PageSize::Rm2] {
+            let html =
+                build_bundle_html(&[art("A"), art("B")], "Bundle", "Subtitle", size, true, true);
+            assert!(
+                html.contains("margin-bottom: 0.85in"),
+                "{size:?} should use the single-row footer"
+            );
+            assert!(!html.contains("margin-bottom: 1.15in"), "{size:?}");
+        }
+    }
+
+    #[test]
+    fn side_margin_constant_still_matches_the_stylesheet() {
+        // PAGE_SIDE_MARGINS_PT restates a fact owned by styles.css. If the stylesheet's
+        // side margins change and this constant does not, content_width_pt goes quietly
+        // wrong and narrow targets get a footer sized for the wrong column width.
+        assert!(super::BASE_CSS.contains("margin-left: 1.0in;"));
+        assert!(super::BASE_CSS.contains("margin-right: 0.5in;"));
+        assert_eq!(super::PAGE_SIDE_MARGINS_PT, (1.0 + 0.5) * 72.0);
+    }
+
+    #[test]
+    fn content_width_matches_known_target_geometry() {
+        // 1.0in left + 0.5in right margins come out of the text column.
+        assert_eq!(content_width_pt(PageSize::Letter).round(), 504.0);
+        assert_eq!(content_width_pt(PageSize::A6).round(), 190.0);
+        // rm2 sits just above the wrap threshold and does render one row.
+        assert!(content_width_pt(PageSize::Rm2) > NAV_SINGLE_ROW_MIN_PT);
+        assert!(content_width_pt(PageSize::A6) < NAV_SINGLE_ROW_MIN_PT);
+    }
+
+    #[test]
+    fn exactly_one_nav_element_per_article() {
+        let html = three_article_html();
+        // A second copy would mean the element was left in flow as well as running.
+        assert_eq!(html.matches("<nav class=\"article-nav\">").count(), 3);
     }
 }
