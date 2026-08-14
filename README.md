@@ -342,6 +342,8 @@ The OPML section (the enclosing folder) is a separate axis and still drives TOC 
 
 The feed name is display only: thematic categorization still sees the unlabelled title, so publisher names cannot pull the LLM toward publisher-shaped sections.
 
+To see this on a device, `./scripts/render-feed-titles-sample.sh` renders a three-feed sample for `scribe-colorsoft` and `rm2` (pass target names as arguments to override). It uses its own throwaway OPML and state DB, so it never marks anything in your real seen-item state.
+
 ### **Single Article**
 
 ```bash
@@ -448,6 +450,7 @@ rmfeeder/
 docs/                     (feature specs, one per major feature)
 scripts/
   render-nav-sample.sh    (renders the nav sample at colorsoft, rm2, and a6)
+  render-feed-titles-sample.sh  (renders the feed-attribution sample; isolated state DB)
   render-target-samples.sh
 testdata/
   target-sample.md        (source for the output-target sample renders)
