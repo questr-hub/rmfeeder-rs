@@ -198,14 +198,40 @@ the previous article's links -- silently sending the reader to the wrong article
 ### Fitting the footer into the page margin
 
 The footer lives in the page's bottom margin, so the margin must be sized to hold it or
-the margin box clips the overflow:
+the margin box clips the overflow. The margin is derived from three measured parts
+stacked vertically, not hand-tuned:
 
-- Normal targets: the row renders ~37pt tall, so `margin-bottom: 0.85in`. The base
-  0.5in (36pt) margin would clip it.
-- Narrow targets: `a6` has only ~190pt of text column and `a5` ~312pt -- not enough for
-  four links on one line. Below a ~330pt column the footer is compacted (smaller type,
-  tighter padding and gaps) and the margin grows to `1.15in` so a two-row wrap fits.
-  Tap targets stay at least 8mm tall.
+```
+margin-bottom = footer top padding + rendered row height + device UI clearance
+```
+
+- Row height: 13mm for a single row. Narrow targets wrap to two rows at 24mm -- `a6`
+  has only ~190pt of text column and `a5` ~312pt, not enough for four links on one
+  line. Below a ~330pt column the footer is also compacted (smaller type, tighter
+  padding and gaps), with tap targets staying at least 8mm tall.
+- Device UI clearance: see below.
+
+### Device UI clearance
+
+e-readers raise their own chrome over the bottom of the page. On reMarkable, following
+an internal link pops a "jump back to where you came from" bar that covered the footer
+up to the bottom of the arrow glyphs -- the footer was rendering only 3mm above the page
+edge, well inside that bar.
+
+`FOOTER_BOTTOM_CLEARANCE_MM` reserves **15mm** between the page's bottom edge and the
+bottom of the footer. The reMarkable bar reads as roughly 10-12mm tall, so 15mm clears
+it with a little air. Applied to every target, not just reMarkable, since the devices in
+use have comparable bottom chrome. If the Kindle and reMarkable ever need different
+values this becomes a `TargetSpec` field alongside `width_px`/`dpi`, which is the natural
+home for a per-device fact.
+
+`vertical-align: top` on the margin box is what makes the clearance work. It pins the
+footer to the top of the box so the spare height falls **below** the nav, where the
+chrome is. Without it the box simply grows around the footer, the clearance is absorbed
+above, and the collision is unchanged -- the render looks different but nothing is fixed.
+
+The clearance is verified as a real distance on rendered pages by reading footer link
+rects back out of the PDF, not by trusting the nominal CSS value.
 
 This CSS is injected from `multipdf.rs` only when article nav is enabled, because
 `styles.css` is shared with the single-article renderer (`pdf.rs`), which has no footer
@@ -358,6 +384,7 @@ Add a **3-article fixture** (so the middle article has both neighbors) and asser
 - [ ] Each page's footer targets its own article, across article boundaries
 - [ ] Cover and TOC pages carry no footer
 - [ ] Footer is not clipped on the narrowest target (`a6`)
+- [ ] Footer sits 15mm above the page bottom edge, clear of the reMarkable UI bar
 
 ## Resolved: per-page footer spike
 

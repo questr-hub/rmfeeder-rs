@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<opml version="2.0">
+<head>
+<title>Feeds</title>
+</head>
+<body>
+<outline text="Life" title="Life">
+<outline text="Alastair Johnston" title="Alastair Johnston" htmlUrl="https://alastairjohnston.substack.com" xmlUrl="https://alastairjohnston.substack.com/feed" type="rss" />
+<outline title="Just Start" xmlUrl="https://joelsnape.substack.com/feed" text="Just Start" type="rss" htmlUrl="https://joelsnape.substack.com" />
+<outline type="rss" xmlUrl="https://theneedling.com/feed/" title="The Needling" htmlUrl="https://theneedling.com" text="The Needling" />
+<outline htmlUrl="https://bubbles.town" text="Bubbles" type="rss" xmlUrl="https://bubbles.town/feed" title="Bubbles" />
+</outline>
+<outline title="Security &amp; Privacy" text="Security &amp; Privacy">
+<outline xmlUrl="https://www.darkreading.com/rss.xml" title="darkreading" htmlUrl="https://www.darkreading.com" type="rss" text="darkreading" />
+<outline type="rss" title="Krebs on Security" htmlUrl="https://krebsonsecurity.com" text="Krebs on Security" xmlUrl="http://krebsonsecurity.com/feed/" />
+<outline title="www.theregister.com - Articles" htmlUrl="https://www.theregister.com" type="rss" text="www.theregister.com - Articles" xmlUrl="http://www.theregister.co.uk/security/headlines.atom" />
+<outline type="rss" title="BleepingComputer" htmlUrl="https://www.bleepingcomputer.com/" text="BleepingComputer" xmlUrl="https://www.bleepingcomputer.com/feed/" />
+<outline text="IntelTechniques Blog" htmlUrl="https://inteltechniques.com/blog" title="IntelTechniques Blog" type="rss" xmlUrl="https://inteltechniques.com/blog/feed/" />
+<outline type="rss" htmlUrl="https://www.eff.org/rss/updates.xml" text="Deeplinks" title="Deeplinks" xmlUrl="https://www.eff.org/rss/updates.xml" />
+</outline>
+<outline title="Substack" text="Substack">
+<outline htmlUrl="https://www.newcartographies.com" type="rss" title="New Cartographies" text="New Cartographies" xmlUrl="https://www.newcartographies.com/feed" />
+<outline text="The Contrarian" type="rss" title="The Contrarian" htmlUrl="https://www.contrariannews.org" xmlUrl="https://contrarian.substack.com/feed" />
+<outline type="rss" title="Morning Memo" text="Morning Memo" xmlUrl="https://morningmemo.talkingpointsmemo.com/feed" htmlUrl="https://morningmemo.talkingpointsmemo.com" />
+<outline text="Thinking about..." type="rss" title="Thinking about..." xmlUrl="https://snyder.substack.com/feed" htmlUrl="https://snyder.substack.com" />
+<outline htmlUrl="https://paulkrugman.substack.com" type="rss" xmlUrl="https://paulkrugman.substack.com/feed" title="Paul Krugman" text="Paul Krugman" />
+<outline type="rss" htmlUrl="https://lucid.substack.com" xmlUrl="https://lucid.substack.com/feed" title="Lucid" text="Lucid" />
+<outline type="rss" htmlUrl="https://robertreich.substack.com" xmlUrl="https://robertreich.substack.com/feed" text="Robert Reich" title="Robert Reich" />
+<outline title="Letters from an American" text="Letters from an American" type="rss" htmlUrl="https://heathercoxrichardson.substack.com" xmlUrl="https://heathercoxrichardson.substack.com/feed" />
+<outline text="Seymour Hersh" type="rss" xmlUrl="https://seymourhersh.substack.com/feed" title="Seymour Hersh" htmlUrl="https://seymourhersh.substack.com" />
+<outline htmlUrl="https://campedersen.com" title="Cam Pedersen" xmlUrl="https://campedersen.com/feed.xml" text="Cam Pedersen" type="rss" />
+</outline>
+<outline text="Tech" title="Tech">
+<outline htmlUrl="https://www.wheresyoured.at/" xmlUrl="https://www.wheresyoured.at/rss/" text="Ed Zitron's Where's Your Ed At" type="rss" title="Ed Zitron's Where's Your Ed At" />
+<outline xmlUrl="https://signal.org/blog/rss.xml" text="Signal Blog" title="Signal Blog" type="rss" htmlUrl="https://signal.org/blog/" />
+<outline htmlUrl="https://news.ycombinator.com/" type="rss" title="Hacker News" text="Hacker News" xmlUrl="https://news.ycombinator.com/rss" />
+<outline htmlUrl="https://sixcolors.com" type="rss" text="Six Colors" xmlUrl="https://sixcolors.com/feed" title="Six Colors" />
+<outline type="rss" htmlUrl="https://blog.logseq.com/" xmlUrl="https://blog.logseq.com/rss/" text="Logseq Blog" title="Logseq Blog" />
+<outline htmlUrl="https://512pixels.net/" title="512 Pixels" xmlUrl="https://512pixels.net/feed/" type="rss" text="512 Pixels" />
+<outline xmlUrl="https://it-notes.dragas.net/feed.xml" htmlUrl="https://it-notes.dragas.net" type="rss" text="IT Notes" title="IT Notes" />
+<outline text="Jeff Geerling" title="Jeff Geerling" htmlUrl="https://www.jeffgeerling.com/" type="rss" xmlUrl="https://www.jeffgeerling.com/blog.xml" />
+<outline htmlUrl="https://itsfoss.com/" title="It's FOSS" xmlUrl="https://news.itsfoss.com/latest/rss/" type="rss" text="It's FOSS" />
+<outline type="rss" htmlUrl="https://www.oneusefulthing.org" title="One Useful Thing" text="One Useful Thing" xmlUrl="https://www.oneusefulthing.org/feed" />
+<outline text="Silvio Rizzi" type="rss" title="Silvio Rizzi" htmlUrl="https://gloria.social/@rizzi" xmlUrl="https://gloria.social/@rizzi.rss" />
+<outline type="rss" text="The Proton Blog" title="The Proton Blog" htmlUrl="https://proton.me/" xmlUrl="https://proton.me/blog/feed" />
+<outline htmlUrl="https://lobste.rs/" title="Lobsters" type="rss" text="Lobsters" xmlUrl="https://lobste.rs/rss" />
+<outline text="XDA" htmlUrl="https://www.xda-developers.com" title="XDA" xmlUrl="https://www.xda-developers.com/feed" type="rss" />
+</outline>
+</body>
+</opml>

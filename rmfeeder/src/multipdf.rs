@@ -18,6 +18,33 @@ const PAGE_SIDE_MARGINS_PT: f64 = 108.0;
 /// 6mm gaps), rounded down slightly -- rm2 sits just above it and does render one row.
 const NAV_SINGLE_ROW_MIN_PT: f64 = 330.0;
 
+/// Gap between the page's bottom edge and the bottom of the nav footer, in mm.
+///
+/// e-readers raise their own chrome over the bottom of the page. On reMarkable, following
+/// an internal link pops a "jump back to where you came from" bar that covered the footer
+/// up to the bottom of the arrow glyphs -- the nav was rendering only 3mm above the page
+/// edge, well inside that bar. That bar reads as roughly 10-12mm tall, so 15mm clears it
+/// with a little air.
+///
+/// One value for every target: the devices in use have comparable bottom chrome and a
+/// single number is easier to reason about than a table of guesses. If the Kindle and
+/// reMarkable ever need different clearances, this becomes a `TargetSpec` field alongside
+/// `width_px`/`dpi` -- that is the natural home for a per-device fact.
+///
+/// This is a real distance on a rendered page, verified by reading footer link rects back
+/// out of the PDF -- not a nominal CSS value.
+const FOOTER_BOTTOM_CLEARANCE_MM: f64 = 15.0;
+
+/// Rendered height of the footer row, in mm. Measured from PDF link rects: one row on
+/// targets with a wide enough text column, two rows where it wraps (see
+/// `NAV_SINGLE_ROW_MIN_PT`).
+const NAV_ROW_HEIGHT_SINGLE_MM: f64 = 13.0;
+const NAV_ROW_HEIGHT_WRAPPED_MM: f64 = 24.0;
+
+/// The footer's own `padding-top` (0.5em), which sits between the top of the margin box
+/// and the hairline rule. Counted so the margin adds up to the geometry we actually want.
+const NAV_BOX_TOP_PAD_MM: f64 = 2.6;
+
 /// Width of the page's text column for a target, in points.
 fn content_width_pt(page_size: PageSize) -> f64 {
     let page_width_pt = (page_size.width_px() as f64 / page_size.dpi() as f64) * 72.0;
@@ -35,11 +62,16 @@ fn content_width_pt(page_size: PageSize) -> f64 {
 /// collapse the row to its content width and defeat the flex auto-margins that pin Prev
 /// to the left edge and Next to the right.
 ///
-/// The bottom margin has to be sized to the footer or the margin box clips it. On normal
-/// targets the row is ~37pt tall and 0.85in clears it. On narrow targets (a6 has only
-/// ~190pt of text column -- not enough for four links on one line) the row wraps to two,
-/// so the footer is compacted and the margin grown to 1.15in. Without this a6 silently
-/// dropped links off the bottom of the page.
+/// The bottom margin is derived, not tuned by hand. It has to hold three stacked things:
+/// the footer's top padding, the footer row itself, and the device-UI clearance below it.
+/// On narrow targets (a6 has only ~190pt of text column -- not enough for four links on
+/// one line) the row wraps to two and the margin grows to match. Undersize this and
+/// WeasyPrint silently clips links off the bottom of the page.
+///
+/// `vertical-align: top` is what makes the clearance useful: it pins the footer to the
+/// top of the margin box so the spare height falls BELOW the nav, where the device chrome
+/// is. Without it the box just grows around the footer and the clearance is absorbed
+/// above, leaving the collision exactly as it was.
 ///
 /// `@page` rules merge, so this overrides only margin-bottom -- the size override from
 /// `PageSize::page_override_css` is unaffected.
@@ -47,18 +79,19 @@ fn nav_page_css(page_size: PageSize) -> String {
     let narrow = content_width_pt(page_size) < NAV_SINGLE_ROW_MIN_PT;
     // Two-row footer on narrow pages: tighter type and padding keep the wrap at two
     // lines, and the taller margin box holds both. Tap targets stay >= 8mm tall.
-    let (margin_bottom, compact) = if narrow {
+    let (row_height_mm, compact) = if narrow {
         (
-            "1.15in",
+            NAV_ROW_HEIGHT_WRAPPED_MM,
             "\n.article-nav { gap: 2mm; font-size: 0.9em; }\n.nav-link { min-height: 8mm; padding: 1.5mm 2mm; }",
         )
     } else {
-        ("0.85in", "")
+        (NAV_ROW_HEIGHT_SINGLE_MM, "")
     };
+    let margin_bottom_mm = NAV_BOX_TOP_PAD_MM + row_height_mm + FOOTER_BOTTOM_CLEARANCE_MM;
     format!(
         "@page {{
-  margin-bottom: {margin_bottom};
-  @bottom-center {{ content: element(articlenav); width: 100%; }}
+  margin-bottom: {margin_bottom_mm:.1}mm;
+  @bottom-center {{ content: element(articlenav); width: 100%; vertical-align: top; }}
 }}{compact}"
     )
 }
@@ -407,7 +440,11 @@ fn build_bundle_html(
 
 #[cfg(test)]
 mod tests {
-    use super::{BundleArticle, NAV_SINGLE_ROW_MIN_PT, build_bundle_html, content_width_pt};
+    use super::{
+        BundleArticle, FOOTER_BOTTOM_CLEARANCE_MM, NAV_BOX_TOP_PAD_MM,
+        NAV_ROW_HEIGHT_SINGLE_MM, NAV_ROW_HEIGHT_WRAPPED_MM, NAV_SINGLE_ROW_MIN_PT,
+        build_bundle_html, content_width_pt,
+    };
     use crate::PageSize;
 
     fn art(title: &str) -> BundleArticle {
@@ -552,14 +589,14 @@ mod tests {
     #[test]
     fn margin_box_pulls_the_running_nav_onto_every_page() {
         let html = three_article_html();
-        assert!(html.contains("@bottom-center { content: element(articlenav); width: 100%; }"));
+        assert!(html.contains("@bottom-center { content: element(articlenav); width: 100%;"));
     }
 
     #[test]
     fn nav_page_css_enlarges_bottom_margin_to_fit_the_footer() {
         let html = three_article_html();
         // The rendered row is ~37pt tall; the base 0.5in (36pt) margin would clip it.
-        assert!(html.contains("margin-bottom: 0.85in"));
+        assert!(html.contains("margin-bottom: 30.6mm"));
     }
 
     #[test]
@@ -569,7 +606,7 @@ mod tests {
             .find("margin-bottom: 0.5in")
             .expect("base stylesheet should still set a 0.5in bottom margin");
         let override_pos = html
-            .find("margin-bottom: 0.85in")
+            .find("margin-bottom: 30.6mm")
             .expect("nav page CSS should override the bottom margin");
         // Equal specificity: source order decides, so the override must come last.
         assert!(
@@ -614,7 +651,7 @@ mod tests {
         // styles.css is shared with the single-article renderer, so a bundle with no
         // footer must not pay the enlarged bottom margin either.
         assert!(!html.contains("element(articlenav)"));
-        assert!(!html.contains("margin-bottom: 0.85in"));
+        assert!(!html.contains("margin-bottom: 30.6mm"));
     }
 
     #[test]
@@ -647,8 +684,8 @@ mod tests {
             true,
             true,
         );
-        assert!(html.contains("margin-bottom: 1.15in"));
-        assert!(!html.contains("margin-bottom: 0.85in"));
+        assert!(html.contains("margin-bottom: 41.6mm"));
+        assert!(!html.contains("margin-bottom: 30.6mm"));
     }
 
     #[test]
@@ -671,10 +708,61 @@ mod tests {
             let html =
                 build_bundle_html(&[art("A"), art("B")], "Bundle", "Subtitle", size, true, true);
             assert!(
-                html.contains("margin-bottom: 0.85in"),
+                html.contains("margin-bottom: 30.6mm"),
                 "{size:?} should use the single-row footer"
             );
-            assert!(!html.contains("margin-bottom: 1.15in"), "{size:?}");
+            assert!(!html.contains("margin-bottom: 41.6mm"), "{size:?}");
+        }
+    }
+
+    // ---- Device UI safe area. e-readers raise their own chrome over the bottom of the
+    // page; on reMarkable the "jump back" bar covered the footer. The margin box grows to
+    // reserve clearance, and the footer is pinned to the top of that box so the clearance
+    // lands below it.
+
+    #[test]
+    fn margin_box_pins_the_footer_to_its_top() {
+        let html = three_article_html();
+        // Without this the grown margin is absorbed above the nav and the device chrome
+        // still covers it -- the render changes but the collision does not.
+        assert!(html.contains("vertical-align: top"));
+    }
+
+    #[test]
+    fn bottom_margin_is_the_sum_of_its_measured_parts() {
+        // top padding + rendered row height + device clearance below.
+        assert_eq!(
+            NAV_BOX_TOP_PAD_MM + NAV_ROW_HEIGHT_SINGLE_MM + FOOTER_BOTTOM_CLEARANCE_MM,
+            30.6
+        );
+        assert_eq!(
+            NAV_BOX_TOP_PAD_MM + NAV_ROW_HEIGHT_WRAPPED_MM + FOOTER_BOTTOM_CLEARANCE_MM,
+            41.6
+        );
+    }
+
+    #[test]
+    fn safe_area_applies_to_every_target() {
+        // Sean chose a universal safe area, not a reMarkable-only one.
+        for size in [
+            PageSize::Letter,
+            PageSize::Rm2,
+            PageSize::Rpp,
+            PageSize::ScribeColorsoft,
+            PageSize::Scribe,
+            PageSize::A6,
+            PageSize::A5,
+            PageSize::Ipad13,
+        ] {
+            let html =
+                build_bundle_html(&[art("A"), art("B")], "Bundle", "Subtitle", size, true, true);
+            let expected = if content_width_pt(size) < NAV_SINGLE_ROW_MIN_PT {
+                "margin-bottom: 41.6mm"
+            } else {
+                "margin-bottom: 30.6mm"
+            };
+            assert!(html.contains(expected), "{size:?} missing {expected}");
+            assert!(html.contains("vertical-align: top"), "{size:?}");
         }
     }
 
