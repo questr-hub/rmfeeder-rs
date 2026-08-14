@@ -14,6 +14,19 @@ use serde::Deserialize;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+/// Identifies rmfeeder to the sites it fetches from.
+///
+/// The contact URL must be a real project page. This previously pointed at
+/// `example.com`, and that alone was enough to earn a 403 from publishers whose
+/// WAF treats the placeholder domain as a bad-faith crawler -- the Seattle Times
+/// feed refused it while serving the identical request under this string. The
+/// version is taken from Cargo.toml so it cannot drift from the crate.
+pub const USER_AGENT: &str = concat!(
+    "rmfeeder/",
+    env!("CARGO_PKG_VERSION"),
+    " (+https://github.com/questr-hub/rmfeeder-rs)"
+);
+
 #[derive(Debug, Default, Deserialize)]
 pub struct AppConfig {
     pub state_db_path: Option<String>,
@@ -580,7 +593,21 @@ fn run_fabric(pattern: &str, input: &str) -> Result<String, Box<dyn std::error::
 
 #[cfg(test)]
 mod tests {
-    use super::{PageSize, article_provenance_html, list_targets_csv, title_with_origin};
+    use super::{
+        PageSize, USER_AGENT, article_provenance_html, list_targets_csv, title_with_origin,
+    };
+
+    #[test]
+    fn user_agent_names_the_project_and_a_real_contact_url() {
+        // A placeholder contact domain is not cosmetic: publishers' WAFs read it as
+        // a bad-faith crawler and return 403 (this cost us the Seattle Times feed).
+        assert!(!USER_AGENT.contains("example.com"), "{USER_AGENT}");
+        assert!(!USER_AGENT.contains("example.org"), "{USER_AGENT}");
+        assert!(USER_AGENT.starts_with("rmfeeder/"));
+        assert!(USER_AGENT.contains("(+https://"));
+        // Version tracks Cargo.toml rather than a hand-typed literal.
+        assert!(USER_AGENT.contains(env!("CARGO_PKG_VERSION")));
+    }
 
     #[test]
     fn provenance_header_renders_origin_line_above_source_line() {

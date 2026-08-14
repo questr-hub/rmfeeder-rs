@@ -12,7 +12,7 @@ use reqwest::blocking::Client;
 use rmfeeder::categorize::{CategorizeInput, categorize};
 use rmfeeder::multipdf;
 use rmfeeder::{
-    PageSize, article_provenance_html, default_config_path, default_feeds_opml_path,
+    PageSize, USER_AGENT, article_provenance_html, default_config_path, default_feeds_opml_path,
     expand_tilde_path, extractor, feeds, fetcher, list_targets_csv, load_config_from_path,
     markdown, non_empty_trimmed, process_url_to_pdf_with_options, state, summarize_content_html,
     title_with_origin, youtube,
@@ -691,7 +691,7 @@ fn main() {
             eprintln!("Warning: no feed URLs found in {}", opml_path);
         } else {
             let client = Client::builder()
-                .user_agent("rmfeeder/0.1 (+https://example.com)")
+                .user_agent(USER_AGENT)
                 .build()
                 .unwrap_or_else(|e| {
                     eprintln!("Error: failed to build HTTP client: {}", e);

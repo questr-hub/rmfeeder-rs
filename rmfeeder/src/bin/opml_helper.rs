@@ -98,7 +98,7 @@ fn main() {
     }
 
     let client = Client::builder()
-        .user_agent("rmfeeder-opml/0.1 (+https://example.com)")
+        .user_agent(rmfeeder::USER_AGENT)
         .build()
         .unwrap_or_else(|e| {
             eprintln!("Error: failed to build HTTP client: {}", e);
