@@ -42,7 +42,9 @@ All workflows render through the same PDF engine and styling system (cover pages
 ### ✔ Shared Reading-Bundle UX
 - Auto cover page with date
 - Hyperlinked table of contents
-- Per-item sections with “Back to TOC” links
+- Per-page navigation footer on every page of every article: **Prev**, **Contents**, **Top**, **Next**
+- Footer links are real PDF links, so one tap moves you without paging to the end of an article
+- Bottom margin reserves clearance so the footer clears the reader's own UI bar
 - Thematic section grouping via `fabric-ai` (feeds, YouTube, markdown-dir, and multi-URL bundles)
 - Consistent typography and layout via `styles.css`
 - Selectable output targets (`letter` default; e-ink, paper, and iPad presets)
@@ -370,7 +372,23 @@ Produces a multi-page PDF with:
 - Table of contents  
 - Article #1  
 - Article #2  
-- Navigation links  
+- A navigation footer at the bottom of every article page  
+
+The footer carries up to four links, and only ever shows the ones that lead somewhere:
+
+| Link | Goes to |
+|---|---|
+| ◀ Prev | first page of the previous article (omitted on the first article) |
+| ≡ Contents | this article's own entry in the table of contents |
+| ▲ Top | first page of the article you are reading |
+| Next ▶ | first page of the next article (omitted on the last article) |
+
+It is rendered as a running element painted into each page's bottom margin, so it
+repeats on continuation pages without being part of the article text. The margin also
+reserves 15mm below the footer so device chrome -- like the reMarkable bar that appears
+after you follow a link -- does not cover it.
+
+See `docs/ARTICLE_NAVIGATION_SPEC.md` for the design and the WeasyPrint details.
 
 ---
 
@@ -395,6 +413,14 @@ rmfeeder/
     xhtml_sanitize.rs
   styles.css
   Cargo.toml
+  testdata/
+    nav-sample/           (3-article bundle for tap-testing the nav footer)
+docs/                     (feature specs, one per major feature)
+scripts/
+  render-nav-sample.sh    (renders the nav sample at colorsoft, rm2, and a6)
+  render-target-samples.sh
+testdata/
+  target-sample.md        (source for the output-target sample renders)
 ```
 
 ---
