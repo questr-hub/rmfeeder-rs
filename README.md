@@ -141,6 +141,8 @@ By default, the app looks for config in:
 If neither environment path is available, it falls back to `rmfeeder.toml` in the current working directory.
 Use `--config` to override the path explicitly.
 
+A leading `~/` expands to `$HOME` in every path setting (`state_db_path`, `feeds_opml_path`, `urls_path`, `output_dir`), the same as in `--config` and `--output`. Relative paths are used as given.
+
 ```toml
 state_db_path = "~/.local/share/rmfeeder/rmfeeder_state.sqlite"
 feeds_opml_path = "~/.config/rmfeeder/feeds.opml"
