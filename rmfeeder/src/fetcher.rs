@@ -12,11 +12,30 @@ pub fn normalize_url(input: &str) -> Result<String, Box<dyn Error>> {
 pub fn fetch_html(url: &str) -> Result<String, reqwest::Error> {
     let client = Client::builder()
         .user_agent(USER_AGENT)
+        .timeout(std::time::Duration::from_secs(30))
         .build()?;
 
     let res = client.get(url).send()?.error_for_status()?;
-    let body = res.text()?;
-    Ok(body)
+    let bytes = res.bytes()?;
+    if bytes.starts_with(&[0x1f, 0x8b]) {
+        if let Ok(mut child) = std::process::Command::new("gzip")
+            .arg("-dc")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = std::io::Write::write_all(&mut stdin, &bytes);
+            }
+            if let Ok(output) = child.wait_with_output()
+                && output.status.success()
+            {
+                return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+            }
+        }
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 #[cfg(test)]

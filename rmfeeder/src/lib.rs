@@ -3,6 +3,7 @@ pub mod epub;
 pub mod extractor;
 pub mod feeds;
 pub mod fetcher;
+pub mod instapaper;
 pub mod markdown;
 pub mod multipdf;
 pub mod pdf;
@@ -13,6 +14,78 @@ pub mod youtube;
 use serde::Deserialize;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Which yt-dlp auth cookie source a run should use.
+///
+/// A Netscape cookie *file* (`--cookies`) is preferred when set, because it
+/// works on headless machines without a locally-signed-in browser; the
+/// browser/profile export (`--cookies-from-browser`) remains the fallback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum YtCookies {
+    Browser(String),
+    File(PathBuf),
+}
+
+impl YtCookies {
+    /// Append the yt-dlp cookie-source arguments for this setting.
+    pub fn apply(&self, cmd: &mut Command) {
+        match self {
+            YtCookies::Browser(name) => {
+                cmd.arg("--cookies-from-browser").arg(name);
+            }
+            YtCookies::File(path) => {
+                cmd.arg("--cookies").arg(path);
+            }
+        }
+    }
+
+    /// Short description for log lines.
+    pub fn describe(&self) -> String {
+        match self {
+            YtCookies::Browser(name) => format!("browser:{name}"),
+            YtCookies::File(path) => format!("file:{}", path.display()),
+        }
+    }
+}
+
+/// yt-dlp request pacing to stay under YouTube's rate limit when a run makes
+/// many consecutive fetches (watch-list dump, per-video transcript grabs,
+/// mark-watched). Forwarded to `fabric-ai` as the `--yt-dlp-args` value and
+/// appended verbatim to direct `yt-dlp` invocations.
+///
+/// 2026-09-24: bumped from `1/2` to `2/5` after continued rate-limit
+/// failures on the watch-list pull — the slower floor between *any* two
+/// requests within a single yt-dlp call is the setting YouTube actually
+/// feels.
+///
+/// IMPORTANT: pass to fabric-ai ONLY in the `--yt-dlp-args=<value>` equals
+/// form — Go's flag parser rejects the space form when the value begins with
+/// `--` (it re-parses the value as a new flag: "expected argument for flag").
+pub const YT_DLP_THROTTLE_ARGS: &str = "--sleep-requests 2 --sleep-interval 5";
+
+/// yt-dlp args for fabric's transcript fetch: the throttle above plus the
+/// original-language auto-caption track. YouTube answers HTTP 429 for
+/// auto-*translated* caption tracks (yt-dlp#13831), and on many videos plain
+/// `en` is a translation. `.*-orig` asks for the original track in any
+/// language (`en-orig`, `ar-orig`, ...), so non-English videos work too.
+/// Same equals-form rule as `YT_DLP_THROTTLE_ARGS` when passed to fabric-ai.
+pub const FABRIC_YT_DLP_ARGS: &str = "--sleep-requests 2 --sleep-interval 5 --sub-langs .*-orig";
+
+/// Default seconds to wait between two consecutive watch-list videos before
+/// starting the next video. A real run is a tight loop
+/// (fetch video N → mark watched → fetch video N+1) and it is the *rhythm
+/// between videos* that tripped YouTube — each individual call already
+/// self-throttles via `YT_DLP_THROTTLE_ARGS`. Config `yt_delay` and the
+/// `--delay` CLI flag can override; pick a value that leaves YouTube quiet
+/// long enough for the next video's request to be indistinguishable from
+/// organic traffic.
+pub const YT_DELAY_DEFAULT_SECS: u64 = 20;
+
+/// Append the YouTube pacing flags to a `yt-dlp` command.
+pub fn attach_yt_throttle(cmd: &mut Command) {
+    cmd.arg("--sleep-requests").arg("2").arg("--sleep-interval").arg("5");
+}
 
 /// Identifies rmfeeder to the sites it fetches from.
 ///
@@ -41,9 +114,32 @@ pub struct AppConfig {
     pub yt_pattern: Option<String>,
     pub yt_delay: Option<u64>,
     pub yt_cookies_browser: Option<String>,
+    /// yt-dlp `--cookies` file (Netscape format); takes precedence over
+    /// `yt_cookies_browser` when set and non-empty.
+    pub yt_cookies_file: Option<String>,
     pub yt_mark_watched_on_success: Option<bool>,
     pub page_size: Option<String>,
     pub categorize: Option<bool>,
+    /// After a successful bundle build, email the PDF to this address via
+    /// `email_helper` (a small Python sender script). Empty/unset disables the
+    /// auto-email, as does `--no-email` on the command line.
+    pub email_to: Option<String>,
+    /// Absolute path to the sending script (default: next to the binary,
+    /// `email_pdf.py`).
+    pub email_helper: Option<String>,
+    /// Python interpreter that runs `email_helper`. Should point at an
+    /// interpreter with the packages your `email_helper` needs (for example a
+    /// venv).
+    pub email_python: Option<String>,
+    /// Limit items pulled from Instapaper. Applied to `--instapaper`;
+    /// defaults to 6 when unset. Token comes from the environment — the
+    /// `INSTAPAPER_ACCESS_TOKEN` variable (see `rmfeeder::instapaper`).
+    pub instapaper_limit: Option<usize>,
+    /// After a successful bundle build, move included Instapaper bookmarks to
+    /// the archive. Defaults to true; set false (or pass `--no-archive`) to
+    /// leave Instapaper untouched — useful for test runs. Mirrors the shape of
+    /// `yt_mark_watched_on_success` / `--no-mark-watched`.
+    pub instapaper_archive_on_success: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -55,6 +151,7 @@ pub enum PageSize {
     RppMove,
     Scribe,
     ScribeColorsoft,
+    Paperwhite,
     SupernoteA5x,
     SupernoteA5x2,
     SupernoteA6x,
@@ -83,8 +180,8 @@ pub struct TargetSpec {
 }
 
 impl PageSize {
-    pub const VALUE_HINT: &'static str = "letter|rm1|rm2|rmpp|rmpp-move|scribe|scribe-colorsoft|supernote-a5x|supernote-a5x2|supernote-a6x|supernote-a6x2|boox-go103|boox-noteair|boox-noteair4c|boox-noteair4c-color|boox-notemax|a6|a5|a4|ipad11|ipad13";
-    pub const VALUE_LIST: &'static str = "letter, rm1, rm2, rmpp, rmpp-move, scribe, scribe-colorsoft, supernote-a5x, supernote-a5x2, supernote-a6x, supernote-a6x2, boox-go103, boox-noteair, boox-noteair4c, boox-noteair4c-color, boox-notemax, a6, a5, a4, ipad11, ipad13";
+    pub const VALUE_HINT: &'static str = "letter|rm1|rm2|rmpp|rmpp-move|scribe|scribe-colorsoft|paperwhite|supernote-a5x|supernote-a5x2|supernote-a6x|supernote-a6x2|boox-go103|boox-noteair|boox-noteair4c|boox-noteair4c-color|boox-notemax|a6|a5|a4|ipad11|ipad13";
+    pub const VALUE_LIST: &'static str = "letter, rm1, rm2, rmpp, rmpp-move, scribe, scribe-colorsoft, paperwhite, supernote-a5x, supernote-a5x2, supernote-a6x, supernote-a6x2, boox-go103, boox-noteair, boox-noteair4c, boox-noteair4c-color, boox-notemax, a6, a5, a4, ipad11, ipad13";
 
     pub fn parse(value: &str) -> Option<Self> {
         let normalized = value.trim().to_ascii_lowercase();
@@ -116,7 +213,38 @@ impl PageSize {
     }
 
     pub fn page_override_css(self) -> String {
-        format!("@page {{ size: {}; }}", self.css_size_value())
+        let size = self.css_size_value();
+        match self {
+            Self::Paperwhite => format!(
+                "@page {{ size: {size}; margin: 9mm; }}\n\
+                 body {{ font-size: 10pt; line-height: 1.32; }}\n\
+                 p {{ font-size: 1.05em; margin: 0 0 0.85em 0; }}\n\
+                 h1 {{ font-size: 1.4em; }}\n\
+                 .article-block > h1, .article-title {{ font-size: 1.55em; }}\n\
+                 h2 {{ font-size: 1.2em; }}\n\
+                 h3 {{ font-size: 1.08em; }}\n\
+                 blockquote {{ margin: 0.75em 0; padding-left: 1.2em; font-size: 0.92em; line-height: 1.38; }}\n\
+                 pre {{ padding: 0.55em; font-size: 0.8em; }}\n\
+                 img {{ max-width: 100%; }}\n\
+                 .cover-page {{ padding-top: 0.45in; padding-left: 0; }}\n\
+                 .cover-title {{ font-size: 1.9em; line-height: 1.15; }}\n\
+                 .cover-subtitle {{ font-size: 1.15em; line-height: 1.25; overflow-wrap: anywhere; }}\n\
+                 .toc-page {{ padding-top: 0.25in; }}\n\
+                 .toc-title {{ font-size: 1.8em; margin-bottom: 0.4em; }}\n\
+                 .toc-list li {{ font-size: 1.05em; line-height: 1.25; margin: 0.3em 0 0.45em 0; }}\n\
+                 .toc-list li.toc-section {{ margin: 0.7em 0 0.2em -1em; font-size: 0.9em; }}\n\
+                 .article-source {{ overflow-wrap: anywhere; }}"
+            ),
+            _ => format!("@page {{ size: {size}; }}"),
+        }
+    }
+
+    /// Total horizontal page margins (left + right) in points for this target.
+    pub fn side_margins_pt(self) -> f64 {
+        match self {
+            Self::Paperwhite => 18.0 * 72.0 / 25.4,
+            _ => (1.0 + 0.5) * 72.0,
+        }
     }
 
     pub fn width_px(self) -> u32 {
@@ -168,7 +296,7 @@ fn pixels_to_mm(px: u32, dpi: u16) -> f64 {
     (px as f64) * 25.4 / (dpi as f64)
 }
 
-const TARGET_SPECS: [TargetSpec; 21] = [
+const TARGET_SPECS: [TargetSpec; 22] = [
     TargetSpec {
         page_size: PageSize::Letter,
         flag: "letter",
@@ -237,6 +365,15 @@ const TARGET_SPECS: [TargetSpec; 21] = [
         height_px: 2640,
         dpi: 300,
         description: "Kindle Scribe Colorsoft",
+    },
+    TargetSpec {
+        page_size: PageSize::Paperwhite,
+        flag: "paperwhite",
+        aliases: &["kindle-paperwhite", "kpw"],
+        width_px: 1264,
+        height_px: 1680,
+        dpi: 300,
+        description: "Kindle Paperwhite",
     },
     TargetSpec {
         page_size: PageSize::SupernoteA5x,
@@ -430,6 +567,9 @@ impl AppConfig {
             &mut self.feeds_opml_path,
             &mut self.urls_path,
             &mut self.output_dir,
+            &mut self.yt_cookies_file,
+            &mut self.email_helper,
+            &mut self.email_python,
         ]
         .into_iter()
         .flatten()
@@ -637,6 +777,14 @@ mod tests {
     const HOME: &str = "/home/tester";
 
     #[test]
+    fn fabric_yt_dlp_args_keep_the_throttle_and_ask_for_original_captions() {
+        assert!(super::FABRIC_YT_DLP_ARGS.starts_with(super::YT_DLP_THROTTLE_ARGS));
+        assert!(super::FABRIC_YT_DLP_ARGS.ends_with("--sub-langs .*-orig"));
+        // fabric-ai splits the value on spaces, so no token may contain one.
+        assert!(!super::FABRIC_YT_DLP_ARGS.contains("  "));
+    }
+
+    #[test]
     fn config_expands_tilde_in_every_path_key() {
         let cfg = parse_config(
             r#"
@@ -644,6 +792,9 @@ mod tests {
             feeds_opml_path = "~/.config/rmfeeder/feeds.opml"
             urls_path = "~/reading/urls.txt"
             output_dir = "~/reading/inbox"
+            yt_cookies_file = "~/.config/rmfeeder/cookies.txt"
+            email_helper = "~/bin/email_pdf.py"
+            email_python = "~/venvs/gws/bin/python"
             "#,
             Some(HOME),
         )
@@ -663,6 +814,18 @@ mod tests {
         assert_eq!(
             cfg.output_dir.as_deref(),
             Some("/home/tester/reading/inbox")
+        );
+        assert_eq!(
+            cfg.yt_cookies_file.as_deref(),
+            Some("/home/tester/.config/rmfeeder/cookies.txt")
+        );
+        assert_eq!(
+            cfg.email_helper.as_deref(),
+            Some("/home/tester/bin/email_pdf.py")
+        );
+        assert_eq!(
+            cfg.email_python.as_deref(),
+            Some("/home/tester/venvs/gws/bin/python")
         );
     }
 
@@ -862,8 +1025,32 @@ mod tests {
         assert!(listing.contains("letter,2550,3300,US Letter\n"));
         assert!(listing.contains("rmpp-move,1620,2160,reMarkable Paper Pro Move\n"));
         assert!(listing.contains("boox-noteair4c-color,930,1240,Boox Note Air4 C Color Layer\n"));
+        assert!(listing.contains("paperwhite,1264,1680,Kindle Paperwhite\n"));
         assert!(listing.contains("a4,2480,3508,ISO A4\n"));
         assert!(listing.contains("ipad13,2064,2752,iPad Pro 13-inch\n"));
-        assert_eq!(PageSize::all_targets().len(), 21);
+        assert_eq!(PageSize::all_targets().len(), 22);
+    }
+
+    #[test]
+    fn paperwhite_target_has_expected_metadata_and_layout_overrides() {
+        assert_eq!(PageSize::parse("paperwhite"), Some(PageSize::Paperwhite));
+        assert_eq!(
+            PageSize::parse("kindle-paperwhite"),
+            Some(PageSize::Paperwhite)
+        );
+        assert_eq!(PageSize::parse("kpw"), Some(PageSize::Paperwhite));
+        assert_eq!(PageSize::parse("Paperwhite"), Some(PageSize::Paperwhite));
+        assert_eq!(PageSize::Paperwhite.as_str(), "paperwhite");
+        assert_eq!(PageSize::Paperwhite.width_px(), 1264);
+        assert_eq!(PageSize::Paperwhite.height_px(), 1680);
+        assert_eq!(PageSize::Paperwhite.dpi(), 300);
+        assert_eq!(PageSize::Paperwhite.description(), "Kindle Paperwhite");
+        assert_eq!(PageSize::Paperwhite.css_size_value(), "107.019mm 142.240mm");
+
+        let css = PageSize::Paperwhite.page_override_css();
+        assert!(css.contains("size: 107.019mm 142.240mm;"));
+        assert!(css.contains("margin: 9mm;"));
+        assert!(css.contains("font-size: 10pt;"));
+        assert!((PageSize::Paperwhite.side_margins_pt() - 51.0236).abs() < 0.01);
     }
 }

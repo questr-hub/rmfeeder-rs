@@ -8,9 +8,11 @@ use std::time::Duration;
 use chrono::Local;
 use pulldown_cmark::{Options, Parser, html};
 use rmfeeder::{
-    PageSize, default_config_path, escape_html, expand_tilde_path, load_config_from_path,
+    PageSize, YtCookies, default_config_path, escape_html, expand_tilde_path, load_config_from_path,
+    attach_yt_throttle,
     categorize::{CategorizeInput, categorize},
     multipdf::{BundleArticle, generate_pdf_bundle_with_sections},
+    FABRIC_YT_DLP_ARGS,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
@@ -48,6 +50,11 @@ fn main() {
         .as_ref()
         .and_then(|c| c.yt_cookies_browser.clone())
         .unwrap_or_else(|| "chrome".to_string());
+    let mut cookies_file: Option<String> = config
+        .as_ref()
+        .and_then(|c| c.yt_cookies_file.clone())
+        .filter(|v| !v.trim().is_empty())
+        .map(|v| v.trim().to_string());
     let mut mark_watched_on_success: bool = config
         .as_ref()
         .and_then(|c| c.yt_mark_watched_on_success)
@@ -129,6 +136,22 @@ fn main() {
             cookies_browser = value;
         } else if let Some(value) = arg.strip_prefix("--cookies-from-browser=") {
             cookies_browser = value.to_string();
+        } else if arg == "--yt-cookies-file" {
+            let value = args.next().unwrap_or_else(|| {
+                eprintln!("Error: --yt-cookies-file requires a path");
+                std::process::exit(1);
+            });
+            if value.trim().is_empty() {
+                eprintln!("Warning: --yt-cookies-file is empty; falling back to browser cookies");
+            } else {
+                cookies_file = Some(value.trim().to_string());
+            }
+        } else if let Some(value) = arg.strip_prefix("--yt-cookies-file=") {
+            if value.trim().is_empty() {
+                eprintln!("Warning: --yt-cookies-file is empty; falling back to browser cookies");
+            } else {
+                cookies_file = Some(value.trim().to_string());
+            }
         } else if arg == "--dry-run" {
             dry_run = true;
         } else if arg == "--no-categories" {
@@ -178,7 +201,11 @@ fn main() {
     });
 
     eprintln!("Fetching Watch Later list...");
-    let videos = match fetch_watch_later(&cookies_browser) {
+    let cookies = match cookies_file {
+        Some(path) => YtCookies::File(expand_tilde_path(&path)),
+        None => YtCookies::Browser(cookies_browser),
+    };
+    let videos = match fetch_watch_later(&cookies) {
         Ok(videos) => videos,
         Err(e) => {
             eprintln!("Error: failed to fetch watch list: {}", e);
@@ -264,7 +291,7 @@ fn main() {
         }
 
         if mark_watched_on_success
-            && let Err(e) = mark_watched(&cookies_browser, &video.url)
+            && let Err(e) = mark_watched(&cookies, &video.url)
         {
             eprintln!("Warning: failed to mark watched {}: {}", video.url, e);
         }
@@ -407,7 +434,7 @@ fn build_categorized_articles(collected: &[CollectedArticle]) -> Vec<BundleArtic
 
 fn print_usage_and_exit() -> ! {
     eprintln!(
-        "Usage: yt_helper --watch-later [--config <path>] [--output <file.pdf>] [--limit N] [--pattern <name>] [--delay N] [--page-size <{}>] [--cookies-from-browser <name>] [--no-categories] [--dry-run] [--clear-state]",
+        "Usage: yt_helper --watch-later [--config <path>] [--output <file.pdf>] [--limit N] [--pattern <name>] [--delay N] [--page-size <{}>] [--cookies-from-browser <name>] [--yt-cookies-file <path>] [--no-categories] [--dry-run] [--clear-state]",
         PageSize::VALUE_HINT
     );
     eprintln!("   or: yt_helper [--config <path>] [--clear-state]");
@@ -466,10 +493,11 @@ struct YtEntry {
     id: Option<String>,
 }
 
-fn fetch_watch_later(cookies_browser: &str) -> Result<Vec<YtVideo>, Box<dyn std::error::Error>> {
-    let output = Command::new("yt-dlp")
-        .arg("--cookies-from-browser")
-        .arg(cookies_browser)
+fn fetch_watch_later(cookies: &YtCookies) -> Result<Vec<YtVideo>, Box<dyn std::error::Error>> {
+    let mut cmd = Command::new("yt-dlp");
+    attach_yt_throttle(&mut cmd);
+    cookies.apply(&mut cmd);
+    let output = cmd
         .arg("--flat-playlist")
         .arg("--dump-single-json")
         .arg(WATCH_LATER_URL)
@@ -533,6 +561,7 @@ fn run_fabric_youtube(url: &str, pattern: &str) -> Result<String, Box<dyn std::e
         .arg(url)
         .arg("--pattern")
         .arg(pattern)
+        .arg(format!("--yt-dlp-args={}", FABRIC_YT_DLP_ARGS))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()?;
@@ -557,10 +586,11 @@ fn markdown_to_html(input: &str) -> String {
     out
 }
 
-fn mark_watched(cookies_browser: &str, url: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let output = Command::new("yt-dlp")
-        .arg("--cookies-from-browser")
-        .arg(cookies_browser)
+fn mark_watched(cookies: &YtCookies, url: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let mut cmd = Command::new("yt-dlp");
+    attach_yt_throttle(&mut cmd);
+    cookies.apply(&mut cmd);
+    let output = cmd
         .arg("--mark-watched")
         .arg("--skip-download")
         .arg("--no-warnings")

@@ -12,9 +12,10 @@ use reqwest::blocking::Client;
 use rmfeeder::categorize::{CategorizeInput, categorize};
 use rmfeeder::multipdf;
 use rmfeeder::{
-    PageSize, USER_AGENT, article_provenance_html, default_config_path, default_feeds_opml_path,
-    expand_tilde_path, extractor, feeds, fetcher, list_targets_csv, load_config_from_path,
-    markdown, non_empty_trimmed, process_url_to_pdf_with_options, state, summarize_content_html,
+    AppConfig, PageSize, USER_AGENT, YT_DELAY_DEFAULT_SECS, YtCookies,
+    article_provenance_html, default_config_path, default_feeds_opml_path, expand_tilde_path,
+    extractor, feeds, fetcher, instapaper, list_targets_csv, load_config_from_path, markdown,
+    non_empty_trimmed, process_url_to_pdf_with_options, state, summarize_content_html,
     title_with_origin, youtube,
 };
 
@@ -85,6 +86,13 @@ struct CliArgs {
         help = "Use OPML feeds from default or configured path"
     )]
     feeds: bool,
+
+    #[arg(
+        long,
+        help_heading = "Source Input (choose exactly one)",
+        help = "Pull saved articles from the Instapaper home queue"
+    )]
+    instapaper: bool,
 
     #[arg(
         long,
@@ -188,6 +196,14 @@ struct CliArgs {
 
     #[arg(
         long,
+        value_name = "path",
+        help_heading = "YouTube Options",
+        help = "Netscape cookie file for yt-dlp --cookies (preferred over --cookies-from-browser)"
+    )]
+    yt_cookies_file: Option<String>,
+
+    #[arg(
+        long,
         help_heading = "YouTube Options",
         help = "Do not mark processed videos as watched"
     )]
@@ -199,6 +215,30 @@ struct CliArgs {
         help = "Skip LLM categorization; produce a flat bundle (applies to all multi-item modes)"
     )]
     no_categories: bool,
+
+    #[arg(
+        long,
+        value_name = "N",
+        help_heading = "Source Input (choose exactly one)",
+        help = "Limit items pulled from Instapaper (applies to --instapaper only)"
+    )]
+    instapaper_limit: Option<usize>,
+
+    #[arg(
+        long,
+        value_name = "ms",
+        default_value_t = 750,
+        help_heading = "Source Input (choose exactly one)",
+        help = "Milliseconds to wait between successive Instapaper /parse calls"
+    )]
+    instapaper_stagger_ms: u64,
+
+    #[arg(
+        long,
+        help_heading = "Source Input (choose exactly one)",
+        help = "Do not move read bookmarks to the Instapaper archive (test runs leave it untouched)"
+    )]
+    no_archive: bool,
 
     #[arg(
         long,
@@ -235,6 +275,13 @@ struct CliArgs {
         help = "Print page-size target table as CSV and exit"
     )]
     list_targets: bool,
+
+    #[arg(
+        long,
+        help_heading = "Output & Rendering",
+        help = "Do NOT auto-email the finished bundle PDF (overrides config email_to)"
+    )]
+    no_email: bool,
 }
 
 struct UrlCandidate {
@@ -302,6 +349,7 @@ enum SourceKind {
     UrlArgs,
     UrlFile,
     Feeds,
+    Instapaper,
     YtWatchlist,
     MarkdownFile,
     MarkdownDir,
@@ -316,6 +364,7 @@ impl SourceKind {
             SourceKind::UrlArgs => "arg",
             SourceKind::UrlFile => "file",
             SourceKind::Feeds => "feeds",
+            SourceKind::Instapaper => "instapaper",
             SourceKind::YtWatchlist => "yt-watchlist",
             SourceKind::MarkdownFile => "markdown",
             SourceKind::MarkdownDir => "markdown-dir",
@@ -363,6 +412,7 @@ fn main() {
 
     let mut feeds_enabled = cli.feeds;
     let yt_watchlist_enabled = cli.yt_watchlist;
+    let instapaper_enabled = cli.instapaper;
     let clear_state = cli.clear_state;
     let clear_feeds_state = cli.clear_feeds_state;
     let clear_yt_state = cli.clear_yt_state;
@@ -376,14 +426,31 @@ fn main() {
         .as_ref()
         .and_then(|c| c.yt_pattern.clone())
         .unwrap_or_else(|| "youtube_summary".to_string());
-    let yt_delay: u64 = config.as_ref().and_then(|c| c.yt_delay).unwrap_or(0);
+    // Slow the per-video loop down between videos as well: each individual
+    // fetch self-throttles via YT_DLP_THROTTLE_ARGS, but what tripped YouTube
+    // was the cadence *between* consecutive videos (fetch → mark-watched →
+    // next fetch with no gap). Explicit config/CLI values still override.
+    let yt_delay: u64 =
+        config.as_ref().and_then(|c| c.yt_delay).unwrap_or(YT_DELAY_DEFAULT_SECS);
     let mut yt_cookies_browser: String = config
         .as_ref()
         .and_then(|c| c.yt_cookies_browser.clone())
         .unwrap_or_else(|| "chrome".to_string());
+    let mut yt_cookies_file: Option<String> = config
+        .as_ref()
+        .and_then(|c| c.yt_cookies_file.clone())
+        .filter(|v| !v.trim().is_empty())
+        .map(|v| v.trim().to_string());
     let mut yt_mark_watched_on_success: bool = config
         .as_ref()
         .and_then(|c| c.yt_mark_watched_on_success)
+        .unwrap_or(true);
+
+    // Instapaper home-queue pull; token comes from the environment
+    let mut instapaper_limit: usize = config.as_ref().and_then(|c| c.instapaper_limit).unwrap_or(6);
+    let mut instapaper_archive_on_success: bool = config
+        .as_ref()
+        .and_then(|c| c.instapaper_archive_on_success)
         .unwrap_or(true);
 
     let mut state_db_path: Option<String> = config.as_ref().and_then(|c| c.state_db_path.clone());
@@ -420,9 +487,27 @@ fn main() {
     if let Some(value) = cli.cookies_from_browser {
         yt_cookies_browser = value;
     }
+    if let Some(value) = cli.yt_cookies_file {
+        if value.trim().is_empty() {
+            eprintln!("Warning: --yt-cookies-file is empty; falling back to browser cookies");
+        } else {
+            yt_cookies_file = Some(value.trim().to_string());
+        }
+    }
     if cli.no_mark_watched {
         yt_mark_watched_on_success = false;
     }
+    if let Some(value) = cli.instapaper_limit {
+        instapaper_limit = value.max(1);
+    }
+    if cli.no_archive {
+        instapaper_archive_on_success = false;
+    }
+
+    let yt_cookies = match yt_cookies_file {
+        Some(path) => YtCookies::File(expand_tilde_path(&path)),
+        None => YtCookies::Browser(yt_cookies_browser),
+    };
     if let Some(value) = cli.feeds_file {
         opml_path = Some(value);
         feeds_enabled = true;
@@ -432,6 +517,7 @@ fn main() {
     let explicit_input_requested = !direct_urls.is_empty()
         || input_file.is_some()
         || feeds_enabled
+        || instapaper_enabled
         || yt_watchlist_enabled
         || markdown_file.is_some()
         || markdown_dir.is_some()
@@ -485,6 +571,12 @@ fn main() {
             kind: SourceKind::Feeds,
         });
     }
+    if instapaper_enabled {
+        selected_sources.push(SourceSelection {
+            label: "--instapaper",
+            kind: SourceKind::Instapaper,
+        });
+    }
     if yt_watchlist_enabled {
         selected_sources.push(SourceSelection {
             label: "--yt-watchlist",
@@ -525,7 +617,15 @@ fn main() {
     if let Some(path) = markdown_file {
         let output_path =
             output_path.unwrap_or_else(|| render_output_path("Note", summarize, output_dir.take()));
-        run_markdown_file_mode(&path, &output_path, summarize, &pattern, page_size);
+        run_markdown_file_mode(
+            &path,
+            &output_path,
+            summarize,
+            &pattern,
+            page_size,
+            config.as_ref(),
+            cli.no_email,
+        );
         return;
     }
 
@@ -542,6 +642,8 @@ fn main() {
             markdown_limit,
             page_size,
             no_categories,
+            config.as_ref(),
+            cli.no_email,
         );
         return;
     }
@@ -549,7 +651,14 @@ fn main() {
     if stdin_enabled {
         let output_path =
             output_path.unwrap_or_else(|| render_output_path("Note", summarize, output_dir.take()));
-        run_stdin_mode(&output_path, summarize, &pattern, page_size);
+        run_stdin_mode(
+            &output_path,
+            summarize,
+            &pattern,
+            page_size,
+            config.as_ref(),
+            cli.no_email,
+        );
         return;
     }
 
@@ -589,7 +698,7 @@ fn main() {
         }
     }
 
-    let using_source_workflows = feeds_enabled || yt_watchlist_enabled;
+    let using_source_workflows = feeds_enabled || instapaper_enabled || yt_watchlist_enabled;
 
     if url_candidates.is_empty() && !using_source_workflows {
         print_usage_and_exit(1);
@@ -614,7 +723,10 @@ fn main() {
 
         let url = &direct_urls[0];
         match process_url_to_pdf_with_options(url, &output_path, summarize, &pattern, page_size) {
-            Ok(_) => println!("Wrote {}", output_path),
+            Ok(_) => {
+                println!("Wrote {}", output_path);
+                maybe_auto_email_pdf(&output_path, config.as_ref(), cli.no_email);
+            }
             Err(e) => {
                 eprintln!("Error: {}", e);
                 std::process::exit(1);
@@ -634,6 +746,8 @@ fn main() {
         // redundant " Summary" tag.
         let (base_label, summary_suffix) = if yt_watchlist_enabled {
             ("YT Watchlist", false)
+        } else if instapaper_enabled {
+            ("Instapaper", summarize)
         } else if feeds_enabled {
             ("Feeds", summarize)
         } else {
@@ -722,6 +836,175 @@ fn main() {
                 }
             }
         }
+    }
+
+    let mut instapaper_ids_for_archive: Vec<u64> = Vec::new();
+    let mut seen_keys_for_commit: Vec<String> = Vec::new();
+    let mut ip_client: Option<instapaper::Instapaper> = None;
+    if instapaper_enabled {
+        // Read the token once up front; fail fast (no retry, no partial work)
+        // before we touch any API calls.
+        let token = std::env::var(instapaper::TOKEN_ENV_VAR).unwrap_or_default();
+        if token.trim().is_empty() {
+            eprintln!(
+                "Error: --instapaper requires the {} environment variable",
+                instapaper::TOKEN_ENV_VAR
+            );
+            std::process::exit(1);
+        }
+        let base_override = std::env::var(instapaper::BASE_URL_ENV_VAR).ok();
+        let client_res = match base_override.as_deref().filter(|s| !s.trim().is_empty()) {
+            Some(base) => instapaper::Instapaper::with_base(base, token),
+            None => instapaper::Instapaper::new(token),
+        };
+        let client = match client_res {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("Error: failed to construct Instapaper client: {}", e);
+                std::process::exit(1);
+            }
+        };
+        let bookmarks = match client.list_home(instapaper_limit) {
+            Ok(bms) => bms,
+            Err(e) => {
+                eprintln!("Error: failed to list Instapaper home queue: {}", e);
+                std::process::exit(1);
+            }
+        };
+        if bookmarks.is_empty() {
+            eprintln!("Instapaper home queue is empty (instapaper_limit={})", instapaper_limit);
+        } else {
+            let mut ip_included = 0usize;
+            let mut ip_processed = 0usize; // success + failure — drives the stagger sleep
+            for bm in &bookmarks {
+                if ip_included >= instapaper_limit {
+                    break;
+                }
+                // Stagger between /parse calls. The API is per-account rate-limited
+                // and `parse` on JS-heavy pages is slow — leave a little breathing
+                // room, even after a *failed* item, so failures can't burst straight
+                // through the limit with no pause applied between them.
+                if ip_processed > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(cli.instapaper_stagger_ms));
+                }
+                attempted += 1;
+
+                let Some(url) = bm.url.as_deref().filter(|u| !u.trim().is_empty()) else {
+                    eprintln!("Skipping instapaper:{} (no URL)", bm.id);
+                    ip_processed += 1;
+                    continue;
+                };
+
+                // Fetch the parsed article. The v2 API returns JSON: metadata
+                // (title/author/description) plus content.body — cleaned HTML of
+                // the page, exactly what we want in the final PDF body. See
+                // references/instapaper-API.md for the shape we parse into.
+                eprintln!("Parsing instapaper:{} → {}", bm.id, url);
+                let parsed = match client.parse_bookmark(bm.id) {
+                    Ok(h) => h,
+                    Err(e) => {
+                        failed += 1;
+                        eprintln!("Skipping instapaper:{} parse: {}", bm.id, e);
+                        ip_processed += 1;
+                        continue;
+                    }
+                };
+
+                // `content.body` is the article HTML to embed in the bundle.
+                let article_html = parsed.content.body.unwrap_or_default();
+                if article_html.trim().is_empty() {
+                    failed += 1;
+                    eprintln!("Skipping instapaper:{} (empty content.body)", bm.id);
+                    ip_processed += 1;
+                    continue;
+                }
+
+                // Title: prefer the bookmark's own title (the user may have
+                // renamed a saved item), fall back to the page metadata the
+                // parser extracted, and only then to the bare URL.
+                let preferred_title = bm
+                    .title
+                    .clone()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                let meta_title = parsed
+                    .metadata
+                    .as_ref()
+                    .and_then(|m| m.title.clone())
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                let title_raw = if !preferred_title.is_empty() {
+                    preferred_title
+                } else if !meta_title.is_empty() {
+                    meta_title
+                } else {
+                    url.to_string()
+                };
+
+                // Author provenance: the bookmark list response often carries an
+                // `author` string (for some sites) but frequently `null`. The
+                // `/parse` metadata is more likely to resolve one — that's the
+                // whole point of calling this endpoint, alongside fetching body.
+                let author_for_provenance: Option<String> = if !bm.author.as_deref().unwrap_or("").is_empty() {
+                    bm.author.clone()
+                } else {
+                    parsed
+                        .metadata
+                        .as_ref()
+                        .and_then(|m| m.author.as_ref())
+                        .and_then(|a| a.name.clone())
+                };
+
+                // When --summarize applies, ask fabric to summarise the body.
+                // Pass only a short opening for categoriser context, not the full HTML.
+                let (body_html, summary_text) = if summarize {
+                    match summarize_content_html(&article_html, &pattern) {
+                        Ok(s_html) => {
+                            let md = s_html.clone();
+                            (s_html, md)
+                        }
+                        Err(e) => {
+                            failed += 1;
+                            eprintln!("Skipping instapaper:{} summary: {}", bm.id, e);
+                            ip_processed += 1;
+                            continue;
+                        }
+                    }
+                } else {
+                    // No summarise: the body is already a full article; give the
+                    // categoriser just its opening, not the whole page.
+                    (article_html.clone(), instapaper::excerpt_opening(&article_html))
+                };
+
+                let provenance = article_provenance_html(
+                    Some((
+                        "Instapaper",
+                        author_for_provenance
+                            .as_deref()
+                            .unwrap_or(title_raw.as_str()),
+                    )),
+                    url,
+                    &body_html,
+                );
+
+                pending.push(PendingArticle {
+                    title_for_cat: title_raw.clone(),
+                    summary_for_cat: summary_text,
+                    source_hint: "instapaper".to_string(),
+                    title: title_with_origin(&title_raw, author_for_provenance.as_deref()),
+                    content_html: provenance,
+                    fallback_section: Some("Instapaper".to_string()),
+                });
+                included += 1;
+                ip_included += 1;
+                ip_processed += 1;
+                instapaper_ids_for_archive.push(bm.id);
+            }
+            eprintln!("Instapaper: {} of {} items included (limit={})", ip_included, bookmarks.len(), instapaper_limit);
+        }
+        ip_client = Some(client);
     }
 
     for candidate in url_candidates {
@@ -829,14 +1112,8 @@ fn main() {
         });
         included += 1;
 
-        if candidate.use_seen_state
-            && let Some(db) = state.as_mut()
-            && let Err(e) = db.mark_seen(&candidate.url)
-        {
-            eprintln!(
-                "Warning: failed to update state for {}: {}",
-                candidate.url, e
-            );
+        if candidate.use_seen_state {
+            seen_keys_for_commit.push(candidate.url.clone());
         }
 
         if delay_secs > 0 {
@@ -846,7 +1123,7 @@ fn main() {
 
     if yt_watchlist_enabled {
         eprintln!("Fetching Watch Later list...");
-        let videos = match youtube::fetch_watch_later(&yt_cookies_browser) {
+        let videos = match youtube::fetch_watch_later(&yt_cookies) {
             Ok(videos) => videos,
             Err(e) => {
                 eprintln!("Error: failed to fetch watch list: {}", e);
@@ -881,14 +1158,26 @@ fn main() {
             }
 
             eprintln!("Processing {}", video.url);
+            let started = std::time::Instant::now();
             let summary_text = match youtube::fetch_video_summary_text(&video.url, &yt_pattern) {
                 Ok(value) => value,
                 Err(e) => {
                     failed += 1;
-                    eprintln!("Skipping {}: summary failed: {}", video.url, e);
+                    eprintln!(
+                        "Skipping {}: summary failed after {}s: {}",
+                        video.url,
+                        started.elapsed().as_secs(),
+                        e
+                    );
                     continue;
                 }
             };
+            eprintln!(
+                "OK {} ({}s, {} words)",
+                video.url,
+                started.elapsed().as_secs(),
+                summary_text.split_whitespace().count()
+            );
 
             let body_html = youtube::summary_text_to_html(
                 &summary_text,
@@ -909,14 +1198,10 @@ fn main() {
             included += 1;
             yt_included += 1;
 
-            if let Some(db) = state.as_mut()
-                && let Err(e) = db.mark_seen(&state_key)
-            {
-                eprintln!("Warning: failed to update state for {}: {}", video.url, e);
-            }
+            seen_keys_for_commit.push(state_key);
 
             if yt_mark_watched_on_success
-                && let Err(e) = youtube::mark_watched(&yt_cookies_browser, &video.url)
+                && let Err(e) = youtube::mark_watched(&yt_cookies, &video.url)
             {
                 eprintln!("Warning: failed to mark watched {}: {}", video.url, e);
             }
@@ -947,19 +1232,61 @@ fn main() {
     }
     eprintln!("Page size: {}", page_size.as_str());
 
+    // Cover copy reflects what the bundle actually contains (see also the output-path
+    // label logic above -- same source-kind priority). Mixed runs get a combined title
+    // rather than mislabeling one source.
+    let (cover_title, cover_subtitle) = if yt_watchlist_enabled && instapaper_enabled {
+        ("Feeds & YouTube", "Fresh articles and videos from your subscriptions")
+    } else if yt_watchlist_enabled {
+        ("YouTube Watchlist", "Videos queued up for you")
+    } else if instapaper_enabled {
+        ("Instapaper", "Saved for later — now ready")
+    } else if feeds_enabled {
+        ("This Week's Feeds", "Fresh from your subscriptions")
+    } else {
+        ("Collected Articles", "Saved & queued reading")
+    };
+
     match multipdf::generate_pdf_bundle_with_sections(
         &articles,
         &output_path,
-        "rmfeeder ::<br>Reading Bundle",
-        "Collected Articles",
+        cover_title,
+        cover_subtitle,
         page_size,
     ) {
         Ok(_) => {
+            if let Some(db) = state.as_mut() {
+                for key in &seen_keys_for_commit {
+                    if let Err(e) = db.mark_seen(key) {
+                        eprintln!("Warning: failed to update state for {}: {}", key, e);
+                    }
+                }
+            }
             eprintln!(
                 "Summary: attempted={} included={} skipped={} failed={}",
                 attempted, included, skipped, failed
             );
             println!("Wrote {}", output_path);
+            maybe_auto_email_pdf(&output_path, config.as_ref(), cli.no_email);
+
+            // Archive successfully-published Instapaper bookmarks. Per §2 of the
+            // handoff: `mark_read` runs ONLY on PDF build success — this is the
+            // point at which we know the article actually made it into a bundle
+            // (rather than silently dropping a parse/summary failure mid-loop).
+            // With --no-archive (or instapaper_archive_on_success = false) we
+            // deliberately skip the move, leaving Instapaper untouched.
+            if !instapaper_ids_for_archive.is_empty() {
+                if let Some(client) = ip_client.as_ref() {
+                    if instapaper_archive_on_success {
+                        archive_instapaper_success(client, &instapaper_ids_for_archive);
+                    } else {
+                        eprintln!(
+                            "Instapaper: archiving skipped (--no-archive); {} bookmarks left in home",
+                            instapaper_ids_for_archive.len()
+                        );
+                    }
+                }
+            }
         }
         Err(e) => {
             eprintln!("Error: failed to generate PDF: {}", e);
@@ -974,6 +1301,8 @@ fn run_markdown_file_mode(
     summarize: bool,
     pattern: &str,
     page_size: PageSize,
+    config: Option<&AppConfig>,
+    cli_no_email: bool,
 ) {
     let path_buf = PathBuf::from(path);
     if !path_buf.is_file() {
@@ -998,7 +1327,10 @@ fn run_markdown_file_mode(
         false,
         false,
     ) {
-        Ok(_) => println!("Wrote {}", output_path),
+        Ok(_) => {
+            println!("Wrote {}", output_path);
+            maybe_auto_email_pdf(output_path, config, cli_no_email);
+        }
         Err(e) => {
             eprintln!("Error: failed to generate PDF: {}", e);
             std::process::exit(1);
@@ -1110,6 +1442,8 @@ fn run_markdown_dir_mode(
     limit: Option<usize>,
     page_size: PageSize,
     no_categories: bool,
+    config: Option<&AppConfig>,
+    cli_no_email: bool,
 ) {
     let dir_path = PathBuf::from(path);
     if !dir_path.is_dir() {
@@ -1174,7 +1508,10 @@ fn run_markdown_dir_mode(
         &cover_subtitle,
         page_size,
     ) {
-        Ok(_) => println!("Wrote {}", output_path),
+        Ok(_) => {
+            println!("Wrote {}", output_path);
+            maybe_auto_email_pdf(output_path, config, cli_no_email);
+        }
         Err(e) => {
             eprintln!("Error: failed to generate PDF: {}", e);
             std::process::exit(1);
@@ -1182,7 +1519,14 @@ fn run_markdown_dir_mode(
     }
 }
 
-fn run_stdin_mode(output_path: &str, summarize: bool, pattern: &str, page_size: PageSize) {
+fn run_stdin_mode(
+    output_path: &str,
+    summarize: bool,
+    pattern: &str,
+    page_size: PageSize,
+    config: Option<&AppConfig>,
+    cli_no_email: bool,
+) {
     let mut input = String::new();
     std::io::stdin()
         .read_to_string(&mut input)
@@ -1211,7 +1555,10 @@ fn run_stdin_mode(output_path: &str, summarize: bool, pattern: &str, page_size: 
         false,
         false,
     ) {
-        Ok(_) => println!("Wrote {}", output_path),
+        Ok(_) => {
+            println!("Wrote {}", output_path);
+            maybe_auto_email_pdf(output_path, config, cli_no_email);
+        }
         Err(e) => {
             eprintln!("Error: failed to generate PDF: {}", e);
             std::process::exit(1);
@@ -1311,6 +1658,180 @@ fn parse_page_size(value: &str) -> PageSize {
     })
 }
 
+/// Resolve a candidate path (absolute, `~/…`, or relative to CWD) to a file,
+/// returning the first one that exists. Used to locate `email_pdf.py` next to
+/// the binary before falling back to well-known install locations.
+fn resolve_first_existing(candidates: &[String]) -> Option<String> {
+    for c in candidates {
+        let p = Path::new(c);
+        if p.is_file() {
+            return Some(c.clone());
+        }
+        if let Some(rest) = c.strip_prefix("~/") {
+            if let Ok(home) = std::env::var("HOME") {
+                if Path::new(&home).join(rest).is_file() {
+                    return Some(format!("{}/{}", home, rest));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// After a successful bundle build, move each included bookmark to Instapaper's
+/// archive (`mark_read` endpoint). Failures are logged and do not abort the run
+/// — at this point the PDF is already on disk; we just want to clean up the home
+/// queue so that the next run doesn't re-pull them.
+///
+/// Per §2 of the handoff doc: "archive moves happen after a *successful* PDF
+/// build, not before." See §8.2 (mark_read only after success); see also §9
+/// `mark-read` (success-only invariant).
+fn archive_instapaper_success(client: &instapaper::Instapaper, bookmark_ids: &[u64]) {
+    let mut ok = 0usize;
+    for id in bookmark_ids {
+        match client.mark_read(*id) {
+            Ok(()) => {
+                ok += 1;
+            }
+            Err(e) => {
+                eprintln!("Warn: Instapaper mark_read({}) failed: {}", id, e);
+            }
+        }
+    }
+    eprintln!(
+        "Instapaper archive: archived {}/{} bookmarks",
+        ok,
+        bookmark_ids.len()
+    );
+}
+
+/// Comma-separated addresses auto-email may send to, fixed when the binary is
+/// built so that editing rmfeeder.toml can't add a recipient. A build without
+/// the variable refuses every address.
+const EMAIL_ALLOWLIST: &str = match option_env!("RMFEEDER_EMAIL_ALLOWLIST") {
+    Some(list) => list,
+    None => "",
+};
+
+fn email_allowed(address: &str, allowlist: &str) -> bool {
+    let address = address.trim();
+    !address.is_empty()
+        && allowlist
+            .split(',')
+            .any(|allowed| allowed.trim().eq_ignore_ascii_case(address))
+}
+
+/// After a successful bundle build, send the PDF to the configured recipient
+/// using the Python sender script (`email_pdf.py`). A failure NEVER aborts the
+/// run — the PDF is already on disk in the outbox — it just prints a warning
+/// so an operator can retry by hand.
+///
+/// Disabled when `email_to` is empty, the recipient isn't in the
+/// authorized allowlist, or `--no-email` was passed.
+fn maybe_auto_email_pdf(
+    output_path: &str,
+    config: Option<&AppConfig>,
+    cli_no_email: bool,
+) {
+    if cli_no_email {
+        eprintln!("Auto-email: skipped (--no-email)");
+        return;
+    }
+    let to_addr = match config.and_then(|c| c.email_to.clone()).unwrap_or_default() {
+        v if !v.trim().is_empty() => v.trim().to_string(),
+        _ => {
+            eprintln!("Auto-email: skipped (no email_to in config)");
+            return;
+        }
+    };
+    if !email_allowed(&to_addr, EMAIL_ALLOWLIST) {
+        eprintln!(
+            "Auto-email: refusing to send to {to_addr} — not in the allowlist this binary was built with (RMFEEDER_EMAIL_ALLOWLIST)"
+        );
+        return;
+    }
+
+    if !Path::new(output_path).is_file() {
+        eprintln!("Auto-email: skipped (PDF not found at {output_path})");
+        return;
+    }
+
+    // Resolve the sender script: config → next to the executable → the
+    // checkout this binary was built from.
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(helper) = config.and_then(|c| c.email_helper.clone())
+        && !helper.trim().is_empty()
+    {
+        candidates.push(helper);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("email_pdf.py").to_string_lossy().to_string());
+        }
+    }
+    candidates.push(concat!(env!("CARGO_MANIFEST_DIR"), "/email_pdf.py").to_string());
+    let Some(helper) = resolve_first_existing(&candidates) else {
+        eprintln!(
+            "Auto-email: skipped (email_pdf.py not found; candidates were: {})",
+            candidates.join(", ")
+        );
+        return;
+    };
+
+    // Python: config → `python3` on PATH.
+    let mut python = config
+        .and_then(|c| c.email_python.clone())
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| {
+            expand_tilde_path("python3")
+                .to_string_lossy()
+                .into_owned()
+        });
+    if !Path::new(&python).is_file() {
+        if shutil_which("python3").is_some() {
+            python = "python3".to_string();
+        } else {
+            eprintln!("Auto-email: skipped (no python interpreter; tried {python})");
+            return;
+        }
+    }
+
+    eprintln!("Auto-email: sending {output_path} to {to_addr}");
+    let status = std::process::Command::new(&python)
+        .arg(&helper)
+        .arg("--pdf")
+        .arg(output_path)
+        .arg("--to")
+        .arg(&to_addr)
+        .status();
+
+    match status {
+        Ok(s) if s.success() => {
+            eprintln!("Auto-email: OK (PDF attached and sent to {to_addr})");
+        }
+        Ok(s) => {
+            eprintln!("Auto-email: FAILED (exit {s}); the PDF is in the outbox, re-send by hand");
+        }
+        Err(e) => {
+            eprintln!("Auto-email: FAILED to launch {python} {helper}: {e}; the PDF is in the outbox");
+        }
+    }
+}
+
+fn shutil_which(name: &str) -> Option<String> {
+    // We don't want to pull in the `which` crate; on Linux we can look at
+    // `$PATH` entries manually for a single call.
+    let path_var = std::env::var("PATH").unwrap_or_default();
+    path_var.split(':').find_map(|dir| {
+        let p = Path::new(dir).join(name);
+        if p.is_file() {
+            p.to_str().map(|s| s.to_string())
+        } else {
+            None
+        }
+    })
+}
+
 fn print_usage_and_exit(code: i32) -> ! {
     let mut command = CliArgs::command();
     if code == 0 {
@@ -1327,7 +1848,21 @@ fn print_usage_and_exit(code: i32) -> ! {
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_feed_label;
+    use super::{email_allowed, resolve_feed_label};
+
+    #[test]
+    fn email_goes_only_to_addresses_on_the_build_time_allowlist() {
+        let list = "me@example.org, you@example.org";
+        assert!(email_allowed("me@example.org", list));
+        assert!(email_allowed(" You@Example.org ", list));
+        assert!(!email_allowed("other@example.org", list));
+        // Not a substring match, and no smuggling a second recipient.
+        assert!(!email_allowed("e@example.org", list));
+        assert!(!email_allowed("me@example.org,other@example.org", list));
+        // Built without the variable: nothing is allowed.
+        assert!(!email_allowed("me@example.org", ""));
+        assert!(!email_allowed("", ""));
+    }
 
     const FEED: &str = "https://krebsonsecurity.com/feed/";
 

@@ -16,8 +16,9 @@ fn list_targets_outputs_stable_csv() {
     assert!(stdout.contains("rmpp-move,1620,2160,reMarkable Paper Pro Move\n"));
     assert!(stdout.contains("supernote-a5x,1920,2560,Supernote A5X\n"));
     assert!(stdout.contains("boox-noteair4c-color,930,1240,Boox Note Air4 C Color Layer\n"));
+    assert!(stdout.contains("paperwhite,1264,1680,Kindle Paperwhite\n"));
     assert!(stdout.contains("ipad13,2064,2752,iPad Pro 13-inch\n"));
 
     let line_count = stdout.lines().count();
-    assert_eq!(line_count, 22, "header + 21 targets expected");
+    assert_eq!(line_count, 23, "header + 22 targets expected");
 }
