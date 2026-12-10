@@ -4,6 +4,8 @@ use pulldown_cmark::{Options, Parser, html};
 use serde::Deserialize;
 
 use crate::article_provenance_html;
+use crate::attach_yt_throttle;
+use crate::{FABRIC_YT_DLP_ARGS, YtCookies};
 
 const WATCH_LATER_URL: &str = "https://www.youtube.com/playlist?list=WL";
 
@@ -34,11 +36,12 @@ struct YtEntry {
 }
 
 pub fn fetch_watch_later(
-    cookies_browser: &str,
+    cookies: &YtCookies,
 ) -> Result<Vec<YtVideo>, Box<dyn std::error::Error>> {
-    let output = Command::new("yt-dlp")
-        .arg("--cookies-from-browser")
-        .arg(cookies_browser)
+    let mut cmd = Command::new("yt-dlp");
+    attach_yt_throttle(&mut cmd);
+    cookies.apply(&mut cmd);
+    let output = cmd
         .arg("--flat-playlist")
         .arg("--dump-single-json")
         .arg(WATCH_LATER_URL)
@@ -102,10 +105,11 @@ pub fn summarize_watch_video(
     ))
 }
 
-pub fn mark_watched(cookies_browser: &str, url: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let output = Command::new("yt-dlp")
-        .arg("--cookies-from-browser")
-        .arg(cookies_browser)
+pub fn mark_watched(cookies: &YtCookies, url: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let mut cmd = Command::new("yt-dlp");
+    attach_yt_throttle(&mut cmd);
+    cookies.apply(&mut cmd);
+    let output = cmd
         .arg("--mark-watched")
         .arg("--skip-download")
         .arg("--no-warnings")
@@ -157,6 +161,7 @@ fn run_fabric_youtube(url: &str, pattern: &str) -> Result<String, Box<dyn std::e
         .arg(url)
         .arg("--pattern")
         .arg(pattern)
+        .arg(format!("--yt-dlp-args={}", FABRIC_YT_DLP_ARGS))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()?;

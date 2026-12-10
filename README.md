@@ -141,7 +141,9 @@ By default, the app looks for config in:
 If neither environment path is available, it falls back to `rmfeeder.toml` in the current working directory.
 Use `--config` to override the path explicitly.
 
-A leading `~/` expands to `$HOME` in every path setting (`state_db_path`, `feeds_opml_path`, `urls_path`, `output_dir`), the same as in `--config` and `--output`. Relative paths are used as given.
+A leading `~/` expands to `$HOME` in every path setting (`state_db_path`, `feeds_opml_path`, `urls_path`, `output_dir`, `yt_cookies_file`, `email_helper`, `email_python`), the same as in `--config` and `--output`. Relative paths are used as given.
+
+Auto-email (`email_to`) only sends to addresses compiled into the binary. Set them when building, comma-separated: `RMFEEDER_EMAIL_ALLOWLIST="me@example.org" cargo build --release`. A build without it refuses every address.
 
 ```toml
 state_db_path = "~/.local/share/rmfeeder/rmfeeder_state.sqlite"
@@ -155,11 +157,25 @@ summarize = true
 pattern = "summarize"
 yt_limit = 10
 yt_pattern = "youtube_summary"
-yt_delay = 0
+yt_delay = 20
 yt_cookies_browser = "chrome"
 yt_mark_watched_on_success = true
 categorize = true
 ```
+
+#### YouTube pacing (rate-limit protection)
+
+Every `yt-dlp` call rmfeeder makes (watch-list dump, mark-watched) and
+every `fabric-ai -y` transcript fetch carries pacing flags so a run that
+touches ten-plus videos in a row does not look like a bot:
+
+- Intra-call: `--sleep-requests 2 --sleep-interval 5` (min 5 s between
+  any two requests *within* one yt-dlp call).
+- Inter-video: `yt_delay = 20` — a 20 s pause between processing
+  consecutive watch-list videos (fetch → mark-watched → *next* fetch).
+  This default was raised from 0 because the cadence *between* videos is
+  what tripped YouTube's rate limiter; the intra-call flags alone were not
+  enough. Set `yt_delay = 0` (or a higher value) to override.
 
 Use a different config path:
 
@@ -192,6 +208,7 @@ Supported target values (canonical flags):
 | `rmpp-move` | 1620x2160 | reMarkable Paper Pro Move |
 | `scribe` | 1860x2480 | Kindle Scribe |
 | `scribe-colorsoft` | 1980x2640 | Kindle Scribe Colorsoft (B/W) |
+| `paperwhite` | 1264x1680 | Kindle Paperwhite |
 | `supernote-a5x` | 1920x2560 | Supernote A5X |
 | `supernote-a5x2` | 1920x2560 | Supernote A5X2 |
 | `supernote-a6x` | 1404x1872 | Supernote A6X |
@@ -209,6 +226,7 @@ Supported target values (canonical flags):
 
 Notable aliases:
 
+- `kindle-paperwhite`, `kpw` map to `paperwhite`
 - `rmppm` maps to `rmpp-move`
 - `A6`, `A5`, and `A4` are accepted (case-insensitive parsing)
 

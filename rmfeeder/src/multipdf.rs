@@ -10,6 +10,7 @@ use reqwest::StatusCode;
 const BASE_CSS: &str = include_str!("../styles.css");
 
 /// Horizontal page margins from `styles.css`, in points (1.0in left + 0.5in right).
+#[cfg(test)]
 const PAGE_SIDE_MARGINS_PT: f64 = 108.0;
 
 /// Measured single-row width of the widest four-link footer, in points. Below this the
@@ -48,7 +49,7 @@ const NAV_BOX_TOP_PAD_MM: f64 = 2.6;
 /// Width of the page's text column for a target, in points.
 fn content_width_pt(page_size: PageSize) -> f64 {
     let page_width_pt = (page_size.width_px() as f64 / page_size.dpi() as f64) * 72.0;
-    page_width_pt - PAGE_SIDE_MARGINS_PT
+    page_width_pt - page_size.side_margins_pt()
 }
 
 /// Activates the running per-page navigation footer for a given target.
@@ -77,15 +78,19 @@ fn content_width_pt(page_size: PageSize) -> f64 {
 /// `PageSize::page_override_css` is unaffected.
 fn nav_page_css(page_size: PageSize) -> String {
     let narrow = content_width_pt(page_size) < NAV_SINGLE_ROW_MIN_PT;
-    // Two-row footer on narrow pages: tighter type and padding keep the wrap at two
-    // lines, and the taller margin box holds both. Tap targets stay >= 8mm tall.
-    let (row_height_mm, compact) = if narrow {
-        (
-            NAV_ROW_HEIGHT_WRAPPED_MM,
-            "\n.article-nav { gap: 2mm; font-size: 0.9em; }\n.nav-link { min-height: 8mm; padding: 1.5mm 2mm; }",
-        )
+    // Two-row footer on narrow pages with base 12.5pt typography (like a6): tighter type
+    // and padding keep the wrap at two lines, and the taller margin box holds both.
+    // Paperwhite uses symmetric 9mm margins (~252pt column) + 10pt base type, so all four
+    // compact links stay on a single row (~178pt wide) and only need the 30.6mm box.
+    let compact = if narrow {
+        "\n.article-nav { gap: 2mm; font-size: 0.9em; }\n.nav-link { min-height: 8mm; padding: 1.5mm 2mm; }"
     } else {
-        (NAV_ROW_HEIGHT_SINGLE_MM, "")
+        ""
+    };
+    let row_height_mm = if narrow && page_size != PageSize::Paperwhite {
+        NAV_ROW_HEIGHT_WRAPPED_MM
+    } else {
+        NAV_ROW_HEIGHT_SINGLE_MM
     };
     let margin_bottom_mm = NAV_BOX_TOP_PAD_MM + row_height_mm + FOOTER_BOTTOM_CLEARANCE_MM;
     format!(
@@ -174,8 +179,8 @@ pub fn generate_multi_pdf(
     generate_pdf_bundle_with_sections(
         &articles,
         output_path,
-        "rmfeeder ::<br>Reading Bundle",
-        "Collected Articles",
+        "This Week's Feeds",
+        "Fresh from your subscriptions",
         page_size,
     )
 }
@@ -774,6 +779,7 @@ mod tests {
         assert!(super::BASE_CSS.contains("margin-left: 1.0in;"));
         assert!(super::BASE_CSS.contains("margin-right: 0.5in;"));
         assert_eq!(super::PAGE_SIDE_MARGINS_PT, (1.0 + 0.5) * 72.0);
+        assert_eq!(PageSize::Letter.side_margins_pt(), super::PAGE_SIDE_MARGINS_PT);
     }
 
     #[test]
@@ -784,6 +790,25 @@ mod tests {
         // rm2 sits just above the wrap threshold and does render one row.
         assert!(content_width_pt(PageSize::Rm2) > NAV_SINGLE_ROW_MIN_PT);
         assert!(content_width_pt(PageSize::A6) < NAV_SINGLE_ROW_MIN_PT);
+    }
+
+    #[test]
+    fn paperwhite_uses_symmetric_margins_and_single_row_compact_footer() {
+        assert_eq!(content_width_pt(PageSize::Paperwhite).round(), 252.0);
+        let html = build_bundle_html(
+            &[art("A"), art("B")],
+            "Bundle",
+            "Subtitle",
+            PageSize::Paperwhite,
+            true,
+            true,
+        );
+        assert!(html.contains(&PageSize::Paperwhite.page_override_css()));
+        assert!(html.contains("margin-bottom: 30.6mm"));
+        assert!(!html.contains("margin-bottom: 41.6mm"));
+        assert!(html.contains("font-size: 0.9em"));
+        assert!(html.contains("min-height: 8mm"));
+        assert!(html.contains("vertical-align: top"));
     }
 
     #[test]
