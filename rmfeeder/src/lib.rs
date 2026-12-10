@@ -375,8 +375,8 @@ pub fn load_config_from_path(path: &str) -> Result<Option<AppConfig>, Box<dyn st
     let path = expand_tilde_path(path);
     match std::fs::read_to_string(path) {
         Ok(contents) => {
-            let cfg: AppConfig = toml::from_str(&contents)?;
-            Ok(Some(cfg))
+            let home = std::env::var("HOME").ok();
+            Ok(Some(parse_config(&contents, home.as_deref())?))
         }
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
@@ -413,11 +413,47 @@ pub fn default_config_dir() -> Option<PathBuf> {
     None
 }
 
+/// Parses config TOML and expands a leading `~` in every path-type key, so
+/// callers never see an unexpanded path.
+pub fn parse_config(contents: &str, home: Option<&str>) -> Result<AppConfig, toml::de::Error> {
+    let mut cfg: AppConfig = toml::from_str(contents)?;
+    cfg.expand_paths(home);
+    Ok(cfg)
+}
+
+impl AppConfig {
+    /// The single place config paths get `~` expanded. Any new path-type key
+    /// belongs in this list.
+    fn expand_paths(&mut self, home: Option<&str>) {
+        for path in [
+            &mut self.state_db_path,
+            &mut self.feeds_opml_path,
+            &mut self.urls_path,
+            &mut self.output_dir,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            *path = expand_tilde_with_home(path, home)
+                .to_string_lossy()
+                .into_owned();
+        }
+    }
+}
+
 pub fn expand_tilde_path(path: &str) -> PathBuf {
-    if let Some(rest) = path.strip_prefix("~/")
-        && let Ok(home) = std::env::var("HOME")
-    {
-        return Path::new(&home).join(rest);
+    let home = std::env::var("HOME").ok();
+    expand_tilde_with_home(path, home.as_deref())
+}
+
+fn expand_tilde_with_home(path: &str, home: Option<&str>) -> PathBuf {
+    if let Some(home) = home {
+        if path == "~" {
+            return PathBuf::from(home);
+        }
+        if let Some(rest) = path.strip_prefix("~/") {
+            return Path::new(home).join(rest);
+        }
     }
     PathBuf::from(path)
 }
@@ -594,8 +630,65 @@ fn run_fabric(pattern: &str, input: &str) -> Result<String, Box<dyn std::error::
 #[cfg(test)]
 mod tests {
     use super::{
-        PageSize, USER_AGENT, article_provenance_html, list_targets_csv, title_with_origin,
+        PageSize, USER_AGENT, article_provenance_html, expand_tilde_with_home, list_targets_csv,
+        parse_config, title_with_origin,
     };
+
+    const HOME: &str = "/home/tester";
+
+    #[test]
+    fn config_expands_tilde_in_every_path_key() {
+        let cfg = parse_config(
+            r#"
+            state_db_path = "~/.local/share/rmfeeder/state.sqlite"
+            feeds_opml_path = "~/.config/rmfeeder/feeds.opml"
+            urls_path = "~/reading/urls.txt"
+            output_dir = "~/reading/inbox"
+            "#,
+            Some(HOME),
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.state_db_path.as_deref(),
+            Some("/home/tester/.local/share/rmfeeder/state.sqlite")
+        );
+        assert_eq!(
+            cfg.feeds_opml_path.as_deref(),
+            Some("/home/tester/.config/rmfeeder/feeds.opml")
+        );
+        assert_eq!(
+            cfg.urls_path.as_deref(),
+            Some("/home/tester/reading/urls.txt")
+        );
+        assert_eq!(
+            cfg.output_dir.as_deref(),
+            Some("/home/tester/reading/inbox")
+        );
+    }
+
+    #[test]
+    fn config_leaves_absolute_relative_and_missing_paths_alone() {
+        let cfg = parse_config(
+            r#"
+            output_dir = "/srv/inbox"
+            urls_path = "urls.txt"
+            feeds_opml_path = "~other/feeds.opml"
+            "#,
+            Some(HOME),
+        )
+        .unwrap();
+        assert_eq!(cfg.output_dir.as_deref(), Some("/srv/inbox"));
+        assert_eq!(cfg.urls_path.as_deref(), Some("urls.txt"));
+        // ~user is not supported; it passes through unchanged rather than guessing.
+        assert_eq!(cfg.feeds_opml_path.as_deref(), Some("~other/feeds.opml"));
+        assert_eq!(cfg.state_db_path, None);
+    }
+
+    #[test]
+    fn tilde_expansion_handles_bare_tilde_and_no_home() {
+        assert_eq!(expand_tilde_with_home("~", Some(HOME)).to_str(), Some(HOME));
+        assert_eq!(expand_tilde_with_home("~/x", None).to_str(), Some("~/x"));
+    }
 
     #[test]
     fn user_agent_names_the_project_and_a_real_contact_url() {
