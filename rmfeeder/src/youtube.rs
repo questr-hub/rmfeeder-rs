@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use crate::article_provenance_html;
 use crate::attach_yt_throttle;
-use crate::{FABRIC_YT_DLP_ARGS, YtCookies};
+use crate::{YtCookies, run_fabric, transcript};
 
 const WATCH_LATER_URL: &str = "https://www.youtube.com/playlist?list=WL";
 
@@ -73,13 +73,6 @@ pub fn fetch_watch_later(
     Ok(out)
 }
 
-pub fn fetch_video_summary_text(
-    url: &str,
-    pattern: &str,
-) -> Result<String, Box<dyn std::error::Error>> {
-    run_fabric_youtube(url, pattern)
-}
-
 pub fn summary_text_to_html(
     summary_text: &str,
     url: &str,
@@ -97,7 +90,7 @@ pub fn summarize_watch_video(
     pattern: &str,
     channel_name: Option<&str>,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    let summary_markdown = run_fabric_youtube(url, pattern)?;
+    let summary_markdown = fetch_video_summary_text(url, pattern)?;
     Ok(article_provenance_html(
         channel_name.map(|name| (CHANNEL_LABEL, name)),
         url,
@@ -155,23 +148,42 @@ fn resolve_channel_name(entry: &YtEntry) -> Option<String> {
     None
 }
 
-fn run_fabric_youtube(url: &str, pattern: &str) -> Result<String, Box<dyn std::error::Error>> {
-    let output = Command::new("fabric-ai")
-        .arg("-y")
-        .arg(url)
-        .arg("--pattern")
-        .arg(pattern)
-        .arg(format!("--yt-dlp-args={}", FABRIC_YT_DLP_ARGS))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()?;
+/// Most transcript tokens sent to the model at once. Well inside a 64k context,
+/// because the model cites times less reliably as the transcript gets longer.
+const MAX_PART_TOKENS: usize = 20_000;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("fabric-ai failed: {}", stderr.trim()).into());
+/// Summarizes a video from its own captions. A long video is summarized in
+/// parts, shown in order under their own headings.
+pub fn fetch_video_summary_text(
+    url: &str,
+    pattern: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let transcript = transcript::fetch(url)?;
+    let parts = transcript.parts(MAX_PART_TOKENS);
+    if let [whole] = &parts[..] {
+        return Ok(whole.restore_timestamps(&run_fabric(pattern, &whole.text())?));
     }
 
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    let total = parts.len();
+    let mut summaries = Vec::with_capacity(total);
+    for (i, part) in parts.iter().enumerate() {
+        let n = i + 1;
+        eprintln!("Summarizing part {n} of {total}");
+        let summary = run_fabric(
+            pattern,
+            &format!(
+                "This is part {n} of {total} of a long video's transcript. Summarize this part \
+                 in at most 500 words.\n\n{}",
+                part.text()
+            ),
+        )?;
+        summaries.push(format!(
+            "# Part {n} of {total}, from {}\n\n{}",
+            transcript::timestamp(part.start_secs()),
+            part.restore_timestamps(&summary)
+        ));
+    }
+    Ok(summaries.join("\n\n"))
 }
 
 fn markdown_to_html(input: &str) -> String {

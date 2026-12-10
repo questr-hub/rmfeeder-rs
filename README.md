@@ -35,7 +35,8 @@ All workflows render through the same PDF engine and styling system (cover pages
 
 ### ✔ YouTube Watch Later Workflow
 - `rmfeeder --yt-watchlist` reads Watch Later via `yt-dlp`
-- Summarizes videos with `fabric-ai` patterns (default `youtube_summary`)
+- Summarizes videos with `fabric-ai` patterns (default `youtube_summary`), from the captions in the language the video is spoken in, with real timestamps
+- Summarizes videos over an hour in parts, split at chapter boundaries where possible
 - Builds a single reading bundle PDF from summaries
 - Videos grouped into thematic sections via `fabric-ai` categorization (skip with `--no-categories`)
 - Local SQLite state dedupes already-processed videos
@@ -165,9 +166,9 @@ categorize = true
 
 #### YouTube pacing (rate-limit protection)
 
-Every `yt-dlp` call rmfeeder makes (watch-list dump, mark-watched) and
-every `fabric-ai -y` transcript fetch carries pacing flags so a run that
-touches ten-plus videos in a row does not look like a bot:
+Every `yt-dlp` call rmfeeder makes (watch-list dump, transcript fetch,
+mark-watched) carries pacing flags so a run that touches ten-plus videos in
+a row does not look like a bot:
 
 - Intra-call: `--sleep-requests 2 --sleep-interval 5` (min 5 s between
   any two requests *within* one yt-dlp call).

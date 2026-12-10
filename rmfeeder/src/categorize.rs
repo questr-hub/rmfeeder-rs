@@ -6,6 +6,13 @@ use serde::{Deserialize, Serialize};
 
 const FABRIC_PATTERN: &str = "rmfeeder_categorize";
 
+/// Summary words sent per article. The opening is enough to place an article
+/// in a category, and whole summaries overflow the model on a large bundle.
+const EXCERPT_WORDS: usize = 100;
+
+/// Most summary words sent for the whole bundle, shared between articles.
+const MAX_EXCERPT_WORDS: usize = 15_000;
+
 #[derive(Debug, Clone, Serialize)]
 pub struct CategorizeInput {
     pub index: usize,
@@ -28,7 +35,7 @@ pub struct CategorizeResult {
 }
 
 pub fn categorize(inputs: &[CategorizeInput]) -> Result<CategorizeResult, Box<dyn Error>> {
-    let payload = serde_json::to_string(inputs)?;
+    let payload = serde_json::to_string(&with_excerpts(inputs))?;
 
     let mut child = Command::new("fabric-ai")
         .arg("--pattern")
@@ -54,6 +61,17 @@ pub fn categorize(inputs: &[CategorizeInput]) -> Result<CategorizeResult, Box<dy
     parse_categorize_response(response_text.trim())
 }
 
+fn with_excerpts(inputs: &[CategorizeInput]) -> Vec<CategorizeInput> {
+    let words = EXCERPT_WORDS.min(MAX_EXCERPT_WORDS / inputs.len().max(1));
+    inputs
+        .iter()
+        .map(|input| CategorizeInput {
+            summary: input.summary.split_whitespace().take(words).collect::<Vec<_>>().join(" "),
+            ..input.clone()
+        })
+        .collect()
+}
+
 fn parse_categorize_response(text: &str) -> Result<CategorizeResult, Box<dyn Error>> {
     let json_str = extract_json(text);
     let result: CategorizeResult = serde_json::from_str(json_str)?;
@@ -76,7 +94,28 @@ fn extract_json(text: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{CategorizeResult, CategoryGroup, extract_json, parse_categorize_response};
+    use super::{
+        CategorizeInput, CategorizeResult, CategoryGroup, EXCERPT_WORDS, MAX_EXCERPT_WORDS,
+        extract_json, parse_categorize_response, with_excerpts,
+    };
+
+    #[test]
+    fn excerpts_bound_the_request_however_many_articles_there_are() {
+        let long = CategorizeInput {
+            index: 0,
+            title: "T".to_string(),
+            channel: None,
+            summary: "word ".repeat(2_000),
+        };
+        let words = |n: usize| -> Vec<usize> {
+            with_excerpts(&vec![long.clone(); n])
+                .iter()
+                .map(|i| i.summary.split_whitespace().count())
+                .collect()
+        };
+        assert_eq!(words(1), [EXCERPT_WORDS]);
+        assert!(words(1_000).iter().sum::<usize>() <= MAX_EXCERPT_WORDS);
+    }
 
     #[test]
     fn parse_valid_response() {

@@ -8,6 +8,7 @@ pub mod markdown;
 pub mod multipdf;
 pub mod pdf;
 pub mod state;
+pub mod transcript;
 pub mod xhtml;
 pub mod youtube;
 
@@ -51,26 +52,13 @@ impl YtCookies {
 
 /// yt-dlp request pacing to stay under YouTube's rate limit when a run makes
 /// many consecutive fetches (watch-list dump, per-video transcript grabs,
-/// mark-watched). Forwarded to `fabric-ai` as the `--yt-dlp-args` value and
-/// appended verbatim to direct `yt-dlp` invocations.
+/// mark-watched).
 ///
 /// 2026-09-24: bumped from `1/2` to `2/5` after continued rate-limit
 /// failures on the watch-list pull — the slower floor between *any* two
 /// requests within a single yt-dlp call is the setting YouTube actually
 /// feels.
-///
-/// IMPORTANT: pass to fabric-ai ONLY in the `--yt-dlp-args=<value>` equals
-/// form — Go's flag parser rejects the space form when the value begins with
-/// `--` (it re-parses the value as a new flag: "expected argument for flag").
-pub const YT_DLP_THROTTLE_ARGS: &str = "--sleep-requests 2 --sleep-interval 5";
-
-/// yt-dlp args for fabric's transcript fetch: the throttle above plus the
-/// original-language auto-caption track. YouTube answers HTTP 429 for
-/// auto-*translated* caption tracks (yt-dlp#13831), and on many videos plain
-/// `en` is a translation. `.*-orig` asks for the original track in any
-/// language (`en-orig`, `ar-orig`, ...), so non-English videos work too.
-/// Same equals-form rule as `YT_DLP_THROTTLE_ARGS` when passed to fabric-ai.
-pub const FABRIC_YT_DLP_ARGS: &str = "--sleep-requests 2 --sleep-interval 5 --sub-langs .*-orig";
+pub const YT_DLP_THROTTLE_ARGS: [&str; 4] = ["--sleep-requests", "2", "--sleep-interval", "5"];
 
 /// Default seconds to wait between two consecutive watch-list videos before
 /// starting the next video. A real run is a tight loop
@@ -84,7 +72,7 @@ pub const YT_DELAY_DEFAULT_SECS: u64 = 20;
 
 /// Append the YouTube pacing flags to a `yt-dlp` command.
 pub fn attach_yt_throttle(cmd: &mut Command) {
-    cmd.arg("--sleep-requests").arg("2").arg("--sleep-interval").arg("5");
+    cmd.args(YT_DLP_THROTTLE_ARGS);
 }
 
 /// Identifies rmfeeder to the sites it fetches from.
@@ -742,7 +730,7 @@ pub fn summarize_content_html(
     Ok(markdown::markdown_to_html(&summary))
 }
 
-fn run_fabric(pattern: &str, input: &str) -> Result<String, Box<dyn std::error::Error>> {
+pub(crate) fn run_fabric(pattern: &str, input: &str) -> Result<String, Box<dyn std::error::Error>> {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
@@ -775,14 +763,6 @@ mod tests {
     };
 
     const HOME: &str = "/home/tester";
-
-    #[test]
-    fn fabric_yt_dlp_args_keep_the_throttle_and_ask_for_original_captions() {
-        assert!(super::FABRIC_YT_DLP_ARGS.starts_with(super::YT_DLP_THROTTLE_ARGS));
-        assert!(super::FABRIC_YT_DLP_ARGS.ends_with("--sub-langs .*-orig"));
-        // fabric-ai splits the value on spaces, so no token may contain one.
-        assert!(!super::FABRIC_YT_DLP_ARGS.contains("  "));
-    }
 
     #[test]
     fn config_expands_tilde_in_every_path_key() {

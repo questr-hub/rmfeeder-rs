@@ -12,7 +12,7 @@ use rmfeeder::{
     attach_yt_throttle,
     categorize::{CategorizeInput, categorize},
     multipdf::{BundleArticle, generate_pdf_bundle_with_sections},
-    FABRIC_YT_DLP_ARGS,
+    youtube::fetch_video_summary_text,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
@@ -259,7 +259,7 @@ fn main() {
             }
         }
 
-        let summary_text = match run_fabric_youtube(&video.url, &pattern) {
+        let summary_text = match fetch_video_summary_text(&video.url, &pattern) {
             Ok(text) => text,
             Err(e) => {
                 failed += 1;
@@ -553,25 +553,6 @@ fn resolve_channel_name(entry: &YtEntry) -> Option<String> {
         return Some(uploader.to_string());
     }
     None
-}
-
-fn run_fabric_youtube(url: &str, pattern: &str) -> Result<String, Box<dyn std::error::Error>> {
-    let output = Command::new("fabric-ai")
-        .arg("-y")
-        .arg(url)
-        .arg("--pattern")
-        .arg(pattern)
-        .arg(format!("--yt-dlp-args={}", FABRIC_YT_DLP_ARGS))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("fabric-ai failed: {}", stderr.trim()).into());
-    }
-
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
 fn markdown_to_html(input: &str) -> String {
