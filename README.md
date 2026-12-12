@@ -90,6 +90,16 @@ fabric-ai --version
 
 If `fabric-ai` is missing, summary commands will fail at runtime with a process/command-not-found style error.
 
+Thematic grouping uses a custom fabric pattern, `rmfeeder_categorize`, which ships in this repo. Install it into fabric's patterns folder:
+
+```bash
+mkdir -p ~/.config/fabric/patterns/rmfeeder_categorize
+cp rmfeeder/fabric-patterns/rmfeeder_categorize/system.md ~/.config/fabric/patterns/rmfeeder_categorize/
+fabric-ai --readpattern rmfeeder_categorize
+```
+
+Without it, categorization fails and the bundle falls back to a flat list.
+
 ### YouTube Workflow Dependencies
 
 `yt-dlp` is not required to compile `rmfeeder`, but it is required for:
